@@ -348,6 +348,15 @@ struct YuvColor {
     full_range: bool,
 }
 
+impl Default for YuvColor {
+    fn default() -> Self {
+        Self {
+            matrix: YuvMatrix::Bt709,
+            full_range: false,
+        }
+    }
+}
+
 impl YuvColor {
     /// Resolve the YUV matrix and range. Media Foundation's reported attributes
     /// win; when it has none (common for fragmented MP4 DASH streams), fall
@@ -408,7 +417,53 @@ fn convert_frame_to_bgra(
     dst: &mut [u8],
     dst_w: usize,
     dst_h: usize,
-) {
+) -> Result<()> {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        bail!("invalid frame conversion dimensions");
+    }
+    let dst_need = dst_w
+        .checked_mul(dst_h)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| anyhow::anyhow!("destination frame size overflow"))?;
+    if dst.len() < dst_need {
+        bail!("destination buffer too small ({}, need {dst_need})", dst.len());
+    }
+    if nv12 {
+        if src_stride < src_w {
+            bail!("NV12 stride {src_stride} smaller than width {src_w}");
+        }
+        let y_need = src_stride
+            .checked_mul(src_h - 1)
+            .and_then(|n| n.checked_add(src_w))
+            .ok_or_else(|| anyhow::anyhow!("NV12 luma size overflow"))?;
+        let chroma_rows = src_h.div_ceil(2);
+        let uv_need = src_stride
+            .checked_mul(chroma_rows)
+            .ok_or_else(|| anyhow::anyhow!("NV12 chroma size overflow"))?;
+        let total_need = chroma_base
+            .checked_add(uv_need)
+            .ok_or_else(|| anyhow::anyhow!("NV12 buffer size overflow"))?;
+        if chroma_base < y_need || total_need > src.len() {
+            bail!(
+                "NV12 buffer too small: len {}, chroma_base {chroma_base}, need {total_need}",
+                src.len()
+            );
+        }
+    } else {
+        let row_bytes = src_w
+            .checked_mul(4)
+            .ok_or_else(|| anyhow::anyhow!("frame row size overflow"))?;
+        if src_stride < row_bytes {
+            bail!("frame stride {src_stride} smaller than row size {row_bytes}");
+        }
+        let need = src_stride
+            .checked_mul(src_h - 1)
+            .and_then(|n| n.checked_add(row_bytes))
+            .ok_or_else(|| anyhow::anyhow!("frame source size overflow"))?;
+        if need > src.len() {
+            bail!("source buffer too small ({}, need {need})", src.len());
+        }
+    }
     let x_step = (src_w << 16) / dst_w.max(1);
     let y_step = (src_h << 16) / dst_h.max(1);
     if nv12 {
@@ -489,6 +544,7 @@ fn convert_frame_to_bgra(
             }
         }
     }
+    Ok(())
 }
 
 pub fn run_player(
@@ -1521,7 +1577,7 @@ fn decode_next_frame(
             dst_bgra,
             dst_w as usize,
             dst_h as usize,
-        );
+        )?;
         Ok(())
     })();
 
@@ -1571,5 +1627,77 @@ mod tests {
         let c = YuvColor::from_attrs(None, None, None, 1080, None);
         assert_eq!(c.matrix, YuvMatrix::Bt709);
         assert!(!c.full_range);
+    }
+
+    #[test]
+    fn nv12_layout_handles_odd_and_padded_dimensions() {
+        assert!(nv12_layout(0, 0, 0, 0, None).is_none());
+        assert!(nv12_layout(10, 4, 4, 4, None).is_none());
+        // 3x3 with a padded luma plane (4 rows) and 3-byte stride.
+        assert_eq!(nv12_layout(21, 3, 3, 3, None), Some((3, 12)));
+        // 5x3 tightly packed has 3 luma + 2 chroma rows.
+        assert_eq!(nv12_layout(25, 5, 3, 5, None), Some((5, 15)));
+        // Decoder pitch hint wins when it fits (854x480 padded to 864).
+        let padded = 864usize * 480 * 3 / 2;
+        assert_eq!(
+            nv12_layout(padded, 854, 480, 854, Some(864)),
+            Some((864, 864 * 480))
+        );
+        assert!(nv12_layout(usize::MAX, usize::MAX, usize::MAX, 1, None).is_none());
+    }
+
+    #[test]
+    fn convert_nv12_odd_dimensions_and_rejects_short_buffers() {
+        // 3x3 NV12, stride 3, chroma base 12 (padded luma area), Y=235, UV=128.
+        let mut src = vec![0u8; 18];
+        src[..9].fill(235);
+        src[12..18].fill(128);
+        let mut dst = vec![0u8; 2 * 2 * 4];
+        convert_frame_to_bgra(
+            &src,
+            3,
+            3,
+            3,
+            true,
+            12,
+            YuvColor {
+                matrix: YuvMatrix::Bt709,
+                full_range: false,
+            },
+            &mut dst,
+            2,
+            2,
+        )
+        .unwrap();
+        for px in dst.chunks_exact(4) {
+            assert_eq!(px[3], 255);
+            assert!(px[0] >= 250 && px[1] >= 250 && px[2] >= 250, "pixel={px:?}");
+        }
+
+        // Short NV12 / BGRA source and short destination must error, not panic.
+        let mut tiny_dst = vec![0u8; 15];
+        assert!(convert_frame_to_bgra(
+            &src, 3, 3, 3, true, 12, YuvColor::default(), &mut tiny_dst, 2, 2
+        )
+        .is_err());
+        let short = vec![0u8; 11];
+        assert!(convert_frame_to_bgra(
+            &short, 3, 3, 3, true, 12, YuvColor::default(), &mut dst, 2, 2
+        )
+        .is_err());
+        let bgra = vec![0u8; 8];
+        assert!(convert_frame_to_bgra(
+            &bgra, 2, 2, 8, false, 0, YuvColor::default(), &mut dst, 2, 2
+        )
+        .is_err());
+        let good = vec![0u8; 16];
+        assert!(convert_frame_to_bgra(
+            &good, 2, 2, 8, false, 0, YuvColor::default(), &mut dst, 2, 2
+        )
+        .is_ok());
+        assert!(convert_frame_to_bgra(
+            &good, 0, 2, 8, false, 0, YuvColor::default(), &mut dst, 2, 2
+        )
+        .is_err());
     }
 }

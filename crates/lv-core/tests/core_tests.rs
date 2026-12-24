@@ -44,6 +44,7 @@ fn db_sync_updates_only_changed_and_removes_missing() {
         kind: MediaKind::Image,
         size: 100,
         mtime: 1_700_000_000,
+        mtime_ns: 1_700_000_000_100_000_000,
     };
     let f2 = ScannedFile {
         path: PathBuf::from("C:\\pics\\b.mp4"),
@@ -51,6 +52,7 @@ fn db_sync_updates_only_changed_and_removes_missing() {
         kind: MediaKind::Video,
         size: 200,
         mtime: 1_700_000_100,
+        mtime_ns: 1_700_000_100_100_000_000,
     };
 
     let s1 = db.sync_folder(&root, &[f1.clone(), f2.clone()]).unwrap();
@@ -67,6 +69,17 @@ fn db_sync_updates_only_changed_and_removes_missing() {
     assert_eq!(s2.updated, 1);
     assert_eq!(s2.unchanged, 1);
     assert_eq!(s2.removed, 0);
+
+    // Same size and same whole-second mtime, but a different nanosecond
+    // timestamp must still be detected as changed.
+    let mut f1_mod = f1.clone();
+    f1_mod.mtime_ns += 1;
+    let mut f2_changed = f2.clone();
+    f2_changed.size = 250;
+    let s_subsec = db.sync_folder(&root, &[f1_mod, f2_changed]).unwrap();
+    assert_eq!(s_subsec.updated, 1);
+    assert_eq!(s_subsec.unchanged, 1);
+    assert_eq!(s_subsec.added, 0);
 
     // Rescan with f2 deleted -> 1 removed
     let s3 = db.sync_folder(&root, &[f1]).unwrap();

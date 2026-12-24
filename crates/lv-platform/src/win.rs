@@ -350,7 +350,16 @@ impl ShmFrameWriter {
     }
 
     /// Writes a BGRA frame into shared memory and records `(width, height, seq)` in the header.
+    ///
+    /// Cross-process synchronization uses a seqlock: the header sequence is
+    /// made odd before copying pixels and even afterwards. The pixel copy is
+    /// intentionally non-atomic; the version check in `read_frame` rejects a
+    /// frame if the sequence changed during the copy. Callers must provide a
+    /// new `seq` for every write.
     pub fn write_frame(&mut self, width: u32, height: u32, seq: u64, bgra: &[u8]) -> Result<()> {
+        if width == 0 || height == 0 {
+            bail!("invalid frame dimensions: {width}x{height}");
+        }
         let needed = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4))
@@ -417,6 +426,9 @@ impl ShmFrameReader {
         expected_height: u32,
         expected_seq: u64,
     ) -> Result<BitmapFrame> {
+        if expected_width == 0 || expected_height == 0 {
+            bail!("invalid requested frame dimensions: {expected_width}x{expected_height}");
+        }
         let needed = (expected_width as usize)
             .checked_mul(expected_height as usize)
             .and_then(|n| n.checked_mul(4))
@@ -493,12 +505,23 @@ pub struct WasapiOutput {
 
 unsafe impl Send for WasapiOutput {}
 
+fn validate_audio_format(sample_rate: u32, channels: u16) -> Result<(u32, u32)> {
+    if sample_rate == 0 || sample_rate > 384_000 || channels == 0 || channels > 32 {
+        bail!("invalid audio format: {sample_rate} Hz, {channels} channels");
+    }
+    let block_align = (channels as u32)
+        .checked_mul(4)
+        .ok_or_else(|| anyhow::anyhow!("audio block alignment overflow"))?;
+    let avg_bytes = sample_rate
+        .checked_mul(block_align)
+        .ok_or_else(|| anyhow::anyhow!("audio byte rate overflow"))?;
+    Ok((block_align, avg_bytes))
+}
+
 impl WasapiOutput {
     /// Open the default audio render device at the requested sample rate and channel count.
     pub fn open(sample_rate: u32, channels: u16) -> Result<Self> {
-        if sample_rate == 0 || channels == 0 {
-            bail!("invalid audio format: {sample_rate} Hz, {channels} channels");
-        }
+        let (block_align, avg_bytes) = validate_audio_format(sample_rate, channels)?;
         unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -517,12 +540,11 @@ impl WasapiOutput {
                 .context("IMMDevice::Activate IAudioClient failed")?;
 
             // Build a WAVEFORMATEX for float32 PCM.
-            let block_align = (channels as u32) * 4; // 4 bytes per f32 sample
             let fmt = WAVEFORMATEX {
                 wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
                 nChannels: channels,
                 nSamplesPerSec: sample_rate,
-                nAvgBytesPerSec: sample_rate * block_align,
+                nAvgBytesPerSec: avg_bytes,
                 nBlockAlign: block_align as u16,
                 wBitsPerSample: 32,
                 cbSize: 0,
@@ -660,5 +682,69 @@ impl WasapiOutput {
 impl Drop for WasapiOutput {
     fn drop(&mut self) {
         unsafe { let _ = self.client.Stop(); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_shm_name(tag: &str) -> String {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!("Local\\lv_shm_test_{}_{}_{}", tag, std::process::id(), nanos)
+    }
+
+    #[test]
+    fn audio_format_validation_rejects_invalid_values() {
+        assert!(validate_audio_format(0, 2).is_err());
+        assert!(validate_audio_format(48_000, 0).is_err());
+        assert!(validate_audio_format(48_000, 33).is_err());
+        assert!(validate_audio_format(400_000, 2).is_err());
+        assert_eq!(validate_audio_format(48_000, 2).unwrap(), (8, 384_000));
+    }
+
+    #[test]
+    fn shm_frame_rejects_invalid_buffers() {
+        let name = unique_shm_name("invalid");
+        let mut writer = ShmFrameWriter::create(&name).unwrap();
+        assert!(writer.write_frame(0, 2, 1, &[]).is_err());
+        assert!(writer.write_frame(2, 0, 1, &[]).is_err());
+        assert!(writer.write_frame(2, 2, 1, &[0u8; 3]).is_err());
+        let reader = ShmFrameReader::open(&name).unwrap();
+        assert!(reader.read_frame(0, 2, 1).is_err());
+        assert!(reader.read_frame(2, 2, 1).is_err());
+    }
+
+    #[test]
+    fn shm_seqlock_never_returns_a_torn_frame_under_concurrent_writes() {
+        let name = unique_shm_name("stress");
+        let mut writer = ShmFrameWriter::create(&name).unwrap();
+        let frame_a: Vec<u8> = (0..64).map(|i| (i as u8).wrapping_mul(3).wrapping_add(1)).collect();
+        writer.write_frame(4, 4, 1, &frame_a).unwrap();
+        let reader = ShmFrameReader::open(&name).unwrap();
+        assert_eq!(reader.read_frame(4, 4, 1).unwrap().bgra, frame_a);
+
+        let handle = std::thread::spawn(move || {
+            for seq in 2..=500u64 {
+                let frame = vec![seq as u8; 64];
+                writer.write_frame(4, 4, seq, &frame).unwrap();
+            }
+        });
+
+        let mut accepted = 0;
+        for _ in 0..2_000 {
+            if let Ok(frame) = reader.read_frame(4, 4, 1) {
+                assert_eq!(frame.bgra, frame_a, "reader observed a torn frame");
+                accepted += 1;
+            }
+        }
+        handle.join().unwrap();
+        let final_frame = reader.read_frame(4, 4, 500).unwrap();
+        assert_eq!(final_frame.bgra, vec![500u64 as u8; 64]);
+        assert!(accepted <= 2_000);
     }
 }

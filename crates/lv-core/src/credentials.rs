@@ -19,6 +19,8 @@ use base64::Engine as _;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) const ENC_PREFIX: &str = "enc:v1:";
 const KEY_FILE: &str = "credentials.key";
@@ -105,7 +107,33 @@ fn read_key(data_dir: &Path) -> Result<Option<[u8; KEY_LEN]>> {
     Ok(Some(key))
 }
 
+/// Remove abandoned key temp files older than an hour. Fresh temp files may
+/// belong to another process currently creating the key, so leave those alone.
+fn cleanup_stale_key_temps(data_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return;
+    };
+    let prefix = format!(".{KEY_FILE}.");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with(&prefix) || !name.ends_with(".tmp") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(3600));
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
+    cleanup_stale_key_temps(data_dir);
     if let Some(key) = read_key(data_dir)? {
         return Ok(key);
     }
@@ -130,10 +158,17 @@ fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
     // Write the protected key to a private temp file, then atomically publish
     // it with a non-overwriting hard link so concurrent readers never see a
     // partially written key file.
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let tmp = data_dir.join(format!(
-        ".{}.{}.tmp",
+        ".{}.{}.{}.{}.tmp",
         KEY_FILE,
-        std::process::id()
+        std::process::id(),
+        nanos,
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let mut opts = std::fs::OpenOptions::new();
     opts.create_new(true).write(true);
@@ -328,5 +363,21 @@ mod tests {
         assert!(decrypt(dir.path(), &encrypted).is_err());
         // Decryption must not silently create a new key.
         assert!(!dir.path().join(KEY_FILE).exists());
+    }
+
+    #[test]
+    fn stale_key_temp_files_are_cleaned_but_fresh_ones_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join(".credentials.key.1.2.3.tmp");
+        let fresh = dir.path().join(".credentials.key.1.2.4.tmp");
+        std::fs::write(&stale, b"old").unwrap();
+        std::fs::write(&fresh, b"new").unwrap();
+        let old_time = SystemTime::now() - Duration::from_secs(2 * 3600);
+        let f = std::fs::OpenOptions::new().write(true).open(&stale).unwrap();
+        f.set_modified(old_time).unwrap();
+        drop(f);
+        cleanup_stale_key_temps(dir.path());
+        assert!(!stale.exists());
+        assert!(fresh.exists());
     }
 }

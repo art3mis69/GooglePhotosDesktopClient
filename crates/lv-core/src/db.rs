@@ -1,4 +1,5 @@
 use crate::media::{MediaItem, MediaKind, ScannedFile};
+use crate::path_codec::{db_to_path, path_to_db};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
@@ -78,6 +79,23 @@ impl LibraryDb {
                  category TEXT NOT NULL
              );",
         )?;
+        let has_mtime_ns = {
+            let mut stmt = self.conn.prepare("PRAGMA table_info(media)")?;
+            let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let mut found = false;
+            for name in names {
+                if name? == "mtime_ns" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if !has_mtime_ns {
+            self.conn.execute_batch(
+                "ALTER TABLE media ADD COLUMN mtime_ns INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         Ok(())
     }
 
@@ -154,18 +172,20 @@ impl LibraryDb {
     /// Reconciles scanned files for a single folder root against the index.
     /// Only inserts new rows, updates rows whose size or mtime changed, and removes missing files.
     pub fn sync_folder(&mut self, folder_root: &Path, scanned: &[ScannedFile]) -> Result<ScanStats> {
-        let root_str = folder_root.to_string_lossy().to_string();
+        let root_str = path_to_db(folder_root);
         let tx = self.conn.transaction()?;
 
-        let mut existing: HashMap<String, (u64, i64)> = HashMap::new();
+        let mut existing: HashMap<String, (u64, i64, i64)> = HashMap::new();
         {
-            let mut stmt =
-                tx.prepare("SELECT path, size, mtime FROM media WHERE folder_root = ?1")?;
+            let mut stmt = tx.prepare(
+                "SELECT path, size, mtime, mtime_ns FROM media WHERE folder_root = ?1",
+            )?;
             let rows = stmt.query_map(params![root_str], |row| {
                 let p: String = row.get(0)?;
                 let s: i64 = row.get(1)?;
                 let m: i64 = row.get(2)?;
-                Ok((p, (s as u64, m)))
+                let ns: i64 = row.get(3)?;
+                Ok((p, (s as u64, m, ns)))
             })?;
             for row in rows {
                 let (p, sm) = row?;
@@ -178,13 +198,14 @@ impl LibraryDb {
 
         {
             let mut insert_stmt = tx.prepare(
-                "INSERT INTO media (path, folder_root, kind, size, mtime, display_date, metadata_checked)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, 0)
+                "INSERT INTO media (path, folder_root, kind, size, mtime, mtime_ns, display_date, metadata_checked)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?5, 0)
                  ON CONFLICT(path) DO UPDATE SET
                      folder_root = excluded.folder_root,
                      kind = excluded.kind,
                      size = excluded.size,
                      mtime = excluded.mtime,
+                     mtime_ns = excluded.mtime_ns,
                      exif_date = NULL,
                      width = NULL,
                      height = NULL,
@@ -193,12 +214,14 @@ impl LibraryDb {
             )?;
 
             for file in scanned {
-                let path_str = file.path.to_string_lossy().to_string();
+                let path_str = path_to_db(&file.path);
                 seen.insert(path_str.clone());
 
                 match existing.get(&path_str) {
-                    Some(&(old_size, old_mtime))
-                        if old_size == file.size && old_mtime == file.mtime =>
+                    Some(&(old_size, old_mtime, old_mtime_ns))
+                        if old_size == file.size
+                            && old_mtime == file.mtime
+                            && old_mtime_ns == file.mtime_ns =>
                     {
                         stats.unchanged += 1;
                     }
@@ -208,7 +231,8 @@ impl LibraryDb {
                             root_str,
                             file.kind.as_str(),
                             file.size as i64,
-                            file.mtime
+                            file.mtime,
+                            file.mtime_ns
                         ])?;
                         stats.updated += 1;
                     }
@@ -218,7 +242,8 @@ impl LibraryDb {
                             root_str,
                             file.kind.as_str(),
                             file.size as i64,
-                            file.mtime
+                            file.mtime,
+                            file.mtime_ns
                         ])?;
                         stats.added += 1;
                     }
@@ -246,7 +271,7 @@ impl LibraryDb {
     }
 
     pub fn remove_folder(&mut self, folder_root: &Path) -> Result<usize> {
-        let root_str = folder_root.to_string_lossy().to_string();
+        let root_str = path_to_db(folder_root);
         let tx = self.conn.transaction()?;
         tx.execute(
             "DELETE FROM item_tags WHERE item_key IN
@@ -287,7 +312,7 @@ impl LibraryDb {
         let rows = stmt.query_map(params![limit as i64], |row| {
             let id: i64 = row.get(0)?;
             let path: String = row.get(1)?;
-            Ok((id, PathBuf::from(path)))
+            Ok((id, db_to_path(&path)))
         })?;
         let mut out = Vec::new();
         for row in rows {
@@ -339,8 +364,8 @@ fn row_to_media_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
     let checked: i64 = row.get(10)?;
     Ok(MediaItem {
         id: row.get(0)?,
-        path: PathBuf::from(path),
-        folder_root: PathBuf::from(folder_root),
+        path: db_to_path(&path),
+        folder_root: db_to_path(&folder_root),
         kind: MediaKind::from_db(&kind_str),
         size: size.max(0) as u64,
         mtime: row.get(5)?,

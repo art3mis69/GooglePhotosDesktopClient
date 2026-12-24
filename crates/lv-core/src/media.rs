@@ -145,6 +145,9 @@ pub struct ScannedFile {
     pub kind: MediaKind,
     pub size: u64,
     pub mtime: i64,
+    /// Modification time in nanoseconds since the Unix epoch, used for change
+    /// detection so same-second replacements are not missed.
+    pub mtime_ns: i64,
 }
 
 pub fn scan_folder(root: &Path) -> Vec<ScannedFile> {
@@ -180,12 +183,17 @@ pub fn scan_folder_checked(root: &Path) -> (Vec<ScannedFile>, bool) {
             complete = false;
             continue;
         };
-        let mtime = meta
+        let (mtime, mtime_ns) = meta
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+            .map(|d| {
+                (
+                    d.as_secs().min(i64::MAX as u64) as i64,
+                    d.as_nanos().min(i64::MAX as u128) as i64,
+                )
+            })
+            .unwrap_or((0, 0));
 
         results.push(ScannedFile {
             path: path.to_path_buf(),
@@ -193,6 +201,7 @@ pub fn scan_folder_checked(root: &Path) -> (Vec<ScannedFile>, bool) {
             kind,
             size: meta.len(),
             mtime,
+            mtime_ns,
         });
     }
 

@@ -221,7 +221,15 @@ impl WallItem {
 /// Storage key for a local item (in the app's SQLite `item_tags` /
 /// `item_categories` tables).
 fn local_item_key(path: &Path) -> String {
-    format!("local:{}", path.display())
+    format!("local:{}", lv_core::path_to_db(path))
+}
+
+fn account_display_name(email: &str) -> &str {
+    if lv_core::is_encrypted_credential(email) {
+        "Account needs re-authentication"
+    } else {
+        email
+    }
 }
 
 /// Storage key for a cloud item. Uses the account and the content-based dedup
@@ -2149,15 +2157,22 @@ impl LocalViewApp {
         let accounts: Vec<AccountState> = settings
             .google_accounts
             .iter()
-            .map(|a| AccountState {
-                email: a.email.clone(),
-                auth_data: a.auth_data.clone(),
-                client: None,
-                items: Vec::new(),
-                albums: Vec::new(),
-                loading: false,
-                loaded: false,
-                error: None,
+            .map(|a| {
+                let needs_reauth = lv_core::is_encrypted_credential(&a.email)
+                    || lv_core::is_encrypted_credential(&a.auth_data);
+                AccountState {
+                    email: a.email.clone(),
+                    auth_data: a.auth_data.clone(),
+                    client: None,
+                    items: Vec::new(),
+                    albums: Vec::new(),
+                    loading: false,
+                    loaded: needs_reauth,
+                    error: needs_reauth.then(|| {
+                        "Stored account credentials could not be decrypted. Remove and re-add this account."
+                            .to_string()
+                    }),
+                }
             })
             .collect();
 
@@ -7747,15 +7762,20 @@ impl LocalViewApp {
             .children(accounts_snapshot.into_iter().enumerate().map(
                 |(idx, (email, count, loading, loaded, error))| {
                     let in_scope = matches!(&f.scope, ViewScope::Account(e) if e.eq_ignore_ascii_case(&email));
-                    let initial: String = email
+                    let display_name = account_display_name(&email).to_string();
+                    let initial: String = display_name
                         .chars()
                         .next()
                         .map(|c| c.to_uppercase().collect())
                         .unwrap_or_else(|| "G".to_string());
                     let status_line = if loading {
                         "Syncingâ€¦".to_string()
-                    } else if error.is_some() {
-                        "Error Â· click to retry".to_string()
+                    } else if let Some(ref err) = error {
+                        if err.contains("decrypt") {
+                            "Re-add credentials in Settings".to_string()
+                        } else {
+                            "Error Â· click to retry".to_string()
+                        }
                     } else if loaded {
                         format!("{count} items")
                     } else {
@@ -7801,7 +7821,7 @@ impl LocalViewApp {
                                         .text_color(paint(if in_scope { pal().accent_text } else { pal().text }))
                                         .whitespace_nowrap()
                                         .overflow_hidden()
-                                        .child(email.clone()),
+                                        .child(display_name),
                                 )
                                 .child(
                                     div()
@@ -9374,10 +9394,15 @@ impl LocalViewApp {
                     |(idx, (email, count, loading, error))| {
                         let is_active = email.eq_ignore_ascii_case(&active);
                         let email_for_click = email.clone();
+                        let display_name = account_display_name(&email).to_string();
                         let sub = if loading {
                             "Syncingâ€¦".to_string()
-                        } else if error.is_some() {
-                            "Error Â· click to retry".to_string()
+                        } else if let Some(ref err) = error {
+                            if err.contains("decrypt") {
+                                "Re-add credentials in Settings".to_string()
+                            } else {
+                                "Error Â· click to retry".to_string()
+                            }
                         } else {
                             format!("{count} items")
                         };
@@ -9411,7 +9436,7 @@ impl LocalViewApp {
                                             .text_color(paint(pal().text))
                                             .whitespace_nowrap()
                                             .overflow_hidden()
-                                            .child(email),
+                                            .child(display_name),
                                     )
                                     .child(
                                         div()
@@ -10241,15 +10266,20 @@ impl LocalViewApp {
         let mut account_rows = div().flex().flex_col().gap_2();
         for (idx, (email, count, loading, loaded, error)) in accounts.into_iter().enumerate() {
             let is_active = email.eq_ignore_ascii_case(&active_email);
-            let initial: String = email
+            let display_name = account_display_name(&email).to_string();
+            let initial: String = display_name
                 .chars()
                 .next()
                 .map(|c| c.to_uppercase().collect())
                 .unwrap_or_else(|| "G".to_string());
             let status_line = if loading {
                 "Syncingâ€¦".to_string()
-            } else if error.is_some() {
-                "Error loading Â· refresh to retry".to_string()
+            } else if let Some(ref err) = error {
+                if err.contains("decrypt") {
+                    "Credentials unavailable â€” remove and re-add this account".to_string()
+                } else {
+                    "Error loading Â· refresh to retry".to_string()
+                }
             } else if loaded {
                 format!("{count} items")
             } else {
@@ -10302,7 +10332,7 @@ impl LocalViewApp {
                                         .text_color(paint(pal().text))
                                         .whitespace_nowrap()
                                         .overflow_hidden()
-                                        .child(email),
+                                        .child(display_name),
                                 )
                                 .when(is_active, |el| {
                                     el.child(

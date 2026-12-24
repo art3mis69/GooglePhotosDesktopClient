@@ -137,6 +137,11 @@ pub struct AppSettings {
     #[serde(default = "default_background_source")]
     pub background_url: String,
 
+    /// True when one or more stored credentials could not be decrypted on load.
+    /// Not persisted; the ciphertext is kept intact so a later save preserves it.
+    #[serde(skip)]
+    pub credential_decrypt_failed: bool,
+
     /// Preserve unknown settings written by other versions/tools
     /// (e.g. `gotohp_path`, `delete_after_upload`).
     #[serde(flatten)]
@@ -157,6 +162,7 @@ impl std::fmt::Debug for AppSettings {
             .field("temp_dir", &self.temp_dir)
             .field("downloads_dir", &self.downloads_dir)
             .field("background_url", &self.background_url)
+            .field("credential_decrypt_failed", &self.credential_decrypt_failed)
             .finish()
     }
 }
@@ -186,6 +192,7 @@ impl Default for AppSettings {
             temp_dir: String::new(),
             downloads_dir: String::new(),
             background_url: default_background_source(),
+            credential_decrypt_failed: false,
             extra: Map::new(),
         }
     }
@@ -329,30 +336,36 @@ impl AppSettings {
                 && !credentials::is_encrypted(&self.google_auth_data))
     }
 
-    fn decrypt_field(data_dir: &Path, value: &mut String) {
+    fn decrypt_field(data_dir: &Path, value: &mut String) -> bool {
         if value.is_empty() || !credentials::is_encrypted(value) {
-            return;
+            return false;
         }
         // On failure keep the encrypted value intact: a later save must not
         // overwrite it with an empty string or double-encrypt it.
         match credentials::decrypt(data_dir, value) {
-            Ok(plain) => *value = plain,
+            Ok(plain) => {
+                *value = plain;
+                false
+            }
             Err(e) => {
                 lv_log::warn(
                     "settings",
                     &format!("could not decrypt stored account credential: {e}"),
                 );
+                true
             }
         }
     }
 
     fn decrypt_credentials(&mut self, data_dir: &Path) {
+        let mut failed = false;
         for account in &mut self.google_accounts {
-            Self::decrypt_field(data_dir, &mut account.email);
-            Self::decrypt_field(data_dir, &mut account.auth_data);
+            failed |= Self::decrypt_field(data_dir, &mut account.email);
+            failed |= Self::decrypt_field(data_dir, &mut account.auth_data);
         }
-        Self::decrypt_field(data_dir, &mut self.active_google_account);
-        Self::decrypt_field(data_dir, &mut self.google_auth_data);
+        failed |= Self::decrypt_field(data_dir, &mut self.active_google_account);
+        failed |= Self::decrypt_field(data_dir, &mut self.google_auth_data);
+        self.credential_decrypt_failed = failed;
     }
 
     fn encrypt_field(data_dir: &Path, value: &mut String) -> Result<()> {
@@ -830,6 +843,19 @@ mod tests {
             AppSettings::load(dir.path()).background_url,
             "https://example.com/wall.jpg"
         );
+    }
+
+    #[test]
+    fn decrypt_failure_is_reported_and_ciphertext_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = AppSettings::default();
+        s.add_google_account("alice@example.com", "secret-token");
+        s.save(dir.path()).unwrap();
+        std::fs::remove_file(dir.path().join("credentials.key")).unwrap();
+        let loaded = AppSettings::load(dir.path());
+        assert!(loaded.credential_decrypt_failed);
+        assert!(loaded.google_accounts[0].email.starts_with("enc:v1:"));
+        assert!(loaded.google_accounts[0].auth_data.starts_with("enc:v1:"));
     }
 
     #[test]
