@@ -21,7 +21,7 @@ use std::collections::hash_map::DefaultHasher;
 pub(crate) fn random_token(bytes: usize) -> Result<String> {
     let len = bytes.clamp(8, 64);
     let mut buf = vec![0u8; len];
-    getrandom::getrandom(&mut buf)
+    getrandom::fill(&mut buf)
         .map_err(|e| anyhow::anyhow!("failed to generate local random token: {e:?}"))?;
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(len * 2);
