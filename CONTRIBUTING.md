@@ -1,0 +1,86 @@
+# Contributing to Google Photos Desktop Client
+
+Thanks for your interest in improving Google Photos Desktop Client!
+
+## Issues and pull requests
+
+- Use the issue templates for **Bug report** and **Feature request**.
+- Use the pull request template and fill in the testing and checklist sections.
+- Keep changes focused and explain the motivation and user-visible behavior.
+- Never post or commit secrets or private data: `settings.json`, `gp_auth_data.txt`, OAuth tokens, cookies, e-mails, signed URLs, personal file paths, or private library contents. Review logs/screenshots before attaching them.
+- Do not commit build artifacts or binaries (`target/`, `dist/`, `*.exe`, installers, archives, logs, databases).
+
+## Maintainer policy: only the owner merges or closes pull requests
+
+This repository uses a single-maintainer model. The repository owner listed in
+`.github/CODEOWNERS` is the only person who should be able to merge or close
+pull requests from others.
+
+What is configured in the repository:
+
+- **`.github/CODEOWNERS`** assigns every file to the owner. Replace
+  `@YOUR_GITHUB_USERNAME` with your real GitHub handle before enabling the
+  branch protection (or run the setup script with `-UpdateCodeowners`).
+- **Branch protection on `main`**: pull requests are required, one approval
+  from the code owner is required, the `Test workspace` and
+  `Build Windows x64 portable + installer` checks must pass, only the owner may
+  push, and force pushes/deletions are blocked.
+
+Apply the branch protection once from the repository owner's machine (requires
+the [GitHub CLI](https://cli.github.com/) and admin access):
+
+```powershell
+./scripts/setup-github-protection.ps1 -Owner <your-github-handle> -UpdateCodeowners
+# then commit the updated .github/CODEOWNERS
+```
+
+The same settings can be applied manually in GitHub under
+**Settings → Branches/Rules** for `main` (and **Settings → Collaborators**).
+Keep the branch protection's "Require review from Code Owners" enabled so
+external PRs need the owner's approval. The owner remains a repository admin,
+so the owner can still merge their own PRs; the rules block everyone else.
+
+Important GitHub permission notes:
+
+- Only give other people **read** access. Anyone with **write** or **triage**
+  access can merge or close other people's pull requests on GitHub; no
+  repository file or workflow can prevent that. The setup script warns if it
+  finds collaborators with write access.
+- PR authors can close their own PRs, and GitHub does not allow disabling
+  that. External contributors are not given write access, so they cannot close
+  anyone else's PR.
+- When a PR is opened by a non-owner, CODEOWNERS automatically requests the
+  owner's review; the owner can then merge or close it.
+
+## Development
+
+Requirements: stable Rust (edition 2024). On Windows, MSVC build tools are required.
+
+```bash
+# Build
+cargo build --release -p lv-app -p lv-video
+
+# Tests
+cargo test --workspace --release
+```
+
+Platform notes:
+
+- `lv-video` uses Windows Media Foundation and is Windows-only; macOS/Linux
+  builds still compile it as a stub for build compatibility.
+- Linux builds need the X11/Wayland/fontconfig/OpenSSL development libraries
+  installed in `.github/workflows/release.yml`.
+- See [SIGNING.md](SIGNING.md) for release/signing details.
+
+## Privacy and logging
+
+- All application/API logging goes through `lv-log`, which sanitizes messages
+  before writing. Do not add raw request/response bodies, headers, URLs,
+  tokens, e-mails, or absolute paths to logs.
+- Log files live in `<data dir>/logs/` and are ignored by Git.
+- Changes to `lv-log` redaction rules must include unit tests with fake data.
+
+## Security
+
+Please report security issues privately as described in [SECURITY.md](SECURITY.md)
+— do not open a public issue with sensitive details.

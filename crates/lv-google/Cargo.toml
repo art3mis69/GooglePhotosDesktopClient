@@ -1,0 +1,19 @@
+[package]
+name = "lv-google"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+lv-log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json", "gzip", "cookies"] }
+scraper = "0.21"
+bytes = "1"
+url = "2"
+getrandom = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Google Photos Desktop Client
+Comment=Browse local media folders and Google Photos in one place
+Exec=gphotos-desktop %U
+Icon=google-photos-desktop-client
+Terminal=false
+Categories=Graphics;Photography;Viewer;
+StartupWMClass=GooglePhotosDesktopClient

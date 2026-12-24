@@ -1,0 +1,77 @@
+name: Build Windows executable
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish_tag:
+        description: "Optional: attach the Windows x64 ZIP + installer to a GitHub Release for this tag (e.g. v0.1.0). Leave empty to only build artifacts."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test workspace
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run tests
+        run: cargo test --workspace --release
+
+  build-windows:
+    name: Build Windows x64 portable + installer
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+      - name: Build portable package and installer (unsigned)
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Arch x64 -Installer
+      - name: Upload executable artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: google-photos-desktop-client-windows-x64
+          path: |
+            dist/google-photos-desktop-client-*-windows-x64-portable.zip
+            dist/google-photos-desktop-client-*-windows-x64-setup.exe
+            dist/windows-x64/Google Photos Desktop Client/GooglePhotosDesktopClient.exe
+            dist/windows-x64/Google Photos Desktop Client/lv-video.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-windows:
+    name: Publish Windows release
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_tag != ''
+    needs: build-windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: google-photos-desktop-client-windows-x64
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.publish_tag }}
+          files: |
+            artifacts/google-photos-desktop-client-*-windows-x64-portable.zip
+            artifacts/google-photos-desktop-client-*-windows-x64-setup.exe
+          generate_release_notes: true

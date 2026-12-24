@@ -1,0 +1,109 @@
+name: Bug report
+description: Report a crash, UI glitch, playback problem, or incorrect behavior.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug.
+
+        **Never paste private data:** no `settings.json`, `gp_auth_data.txt`, OAuth tokens, cookies, account e-mails, signed URLs, or personal file paths/library details. Logs in `<data folder>/logs/app.log` are sanitized, but please review any excerpt or screenshot before posting.
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-flight checks
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: I am running the latest release, or I noted my version/commit below.
+          required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Give the smallest set of steps that reliably shows the problem.
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Output of `GooglePhotosDesktopClient version` (or the release tag / commit).
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: dropdown
+    id: arch
+    attributes:
+      label: Architecture
+      options:
+        - x64
+        - arm64
+        - Other / not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How are you running the app?
+      options:
+        - Portable archive (ZIP / tar.gz)
+        - Windows installer
+        - .deb package
+        - .rpm package
+        - macOS DMG
+        - Built from source
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area affected
+      options:
+        - "GUI / library"
+        - Image viewer
+        - Video playback / streaming
+        - Google Photos sign-in / accounts
+        - Download / save / export
+        - CLI
+        - Packaging / installation
+        - Performance / resource usage
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs, screenshots, or recordings (sanitized)
+      description: For UI or playback issues, screenshots/recordings help. Remove personal information before uploading.
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy confirmation
+      options:
+        - label: I confirm this report contains no credentials, tokens, cookies, account e-mails, signed URLs, or private library details.
+          required: true

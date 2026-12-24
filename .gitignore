@@ -1,0 +1,65 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Release/packaging artifacts (built by scripts/, never committed)
+/dist/
+/release/
+*.exe
+*.msi
+*.dmg
+*.deb
+*.rpm
+*.AppImage
+*.pkg
+
+# Local app data, databases and caches
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.cache
+*.log
+
+# Credentials and account secrets — never commit these
+settings.json
+*.pfx
+*.p12
+*.pem
+*.key
+*.cer
+*.crt
+*.jks
+*.keystore
+*.gpg
+*.asc
+/secrets/
+/certs/
+gp_auth_data*.txt
+*credential*.txt
+*token*.txt
+cookies*.txt
+*.secret
+.env
+.env.*
+
+# Temporary files and downloads
+*.tmp
+*.temp
+*.part
+*.bak
+*.orig
+*.swp
+localview_cloud_*
+lv_stream_*
+
+# Editor / OS clutter
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local screenshots / recordings
+*.pdb
+*.ilk

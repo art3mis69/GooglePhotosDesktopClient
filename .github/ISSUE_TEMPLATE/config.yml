@@ -1,0 +1,2 @@
+# Disable empty issues so every report uses a template.
+blank_issues_enabled: false

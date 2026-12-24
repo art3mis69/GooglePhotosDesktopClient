@@ -1,0 +1,235 @@
+use lv_platform::ShmFrameReader;
+use lv_platform::ipc::{VideoCommand, VideoEvent};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+#[derive(Debug)]
+pub enum VideoMessage {
+    Ready {
+        #[allow(dead_code)]
+        width: u32,
+        #[allow(dead_code)]
+        height: u32,
+        duration_ms: u64,
+    },
+    Frame {
+        width: u32,
+        height: u32,
+        position_ms: u64,
+        bgra: Vec<u8>,
+    },
+    State {
+        playing: bool,
+        position_ms: u64,
+    },
+    Ended,
+    Error(String),
+}
+
+pub struct VideoSession {
+    child: Arc<Mutex<Option<Child>>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    pub rx: async_channel::Receiver<VideoMessage>,
+}
+
+fn find_lv_video_exe() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = if cfg!(windows) {
+                dir.join("lv-video.exe")
+            } else {
+                dir.join("lv-video")
+            };
+            if sibling.exists() {
+                return sibling;
+            }
+        }
+    }
+    if cfg!(windows) {
+        PathBuf::from("lv-video.exe")
+    } else {
+        PathBuf::from("lv-video")
+    }
+}
+
+impl VideoSession {
+    pub fn spawn(media_path: &Path, max_w: u32, max_h: u32) -> anyhow::Result<Self> {
+        Self::spawn_inner(media_path.to_string_lossy().as_ref(), max_w, max_h, 0)
+    }
+
+    /// Like [`VideoSession::spawn`], starting playback at `start_ms`.
+    #[allow(dead_code)]
+    pub fn spawn_path_at(
+        media_path: &Path,
+        max_w: u32,
+        max_h: u32,
+        start_ms: u64,
+    ) -> anyhow::Result<Self> {
+        Self::spawn_inner(media_path.to_string_lossy().as_ref(), max_w, max_h, start_ms)
+    }
+
+    /// Spawn lv-video with a URL (e.g. the localhost stream proxy) as the media source.
+    pub fn spawn_url(url: &str, max_w: u32, max_h: u32) -> anyhow::Result<Self> {
+        Self::spawn_inner(url, max_w, max_h, 0)
+    }
+
+    /// Like [`VideoSession::spawn_url`], starting playback at `start_ms`.
+    /// Used when switching video quality mid-playback.
+    pub fn spawn_url_at(
+        url: &str,
+        max_w: u32,
+        max_h: u32,
+        start_ms: u64,
+    ) -> anyhow::Result<Self> {
+        Self::spawn_inner(url, max_w, max_h, start_ms)
+    }
+
+    fn spawn_inner(
+        media_arg: &str,
+        max_w: u32,
+        max_h: u32,
+        start_ms: u64,
+    ) -> anyhow::Result<Self> {
+        let exe = find_lv_video_exe();
+        let mut cmd = Command::new(&exe);
+        cmd.arg(media_arg)
+            .arg("--max-w")
+            .arg(max_w.clamp(320, 1920).to_string())
+            .arg("--max-h")
+            .arg(max_h.clamp(240, 1080).to_string());
+        if start_ms > 0 {
+            cmd.arg("--start-ms").arg(start_ms.to_string());
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "failed to launch {} (build with `cargo build -p lv-video`): {e}",
+                    exe.display()
+                )
+            })?;
+
+        let stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("lv-video stdout pipe unavailable"))?;
+
+        let (tx, rx) = async_channel::bounded::<VideoMessage>(4);
+
+        thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            let mut shm: Option<ShmFrameReader> = None;
+
+            for line in reader.lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                let Ok(event) = serde_json::from_str::<VideoEvent>(&line) else {
+                    continue;
+                };
+                match event {
+                    VideoEvent::Ready {
+                        width,
+                        height,
+                        duration_ms,
+                        shm_name,
+                    } => {
+                        match ShmFrameReader::open(&shm_name) {
+                            Ok(r) => shm = Some(r),
+                            Err(err) => {
+                                let _ = tx.send_blocking(VideoMessage::Error(format!(
+                                    "failed to open video frame buffer: {err}"
+                                )));
+                                break;
+                            }
+                        }
+                        let _ = tx.send_blocking(VideoMessage::Ready {
+                            width,
+                            height,
+                            duration_ms,
+                        });
+                    }
+                    VideoEvent::Frame {
+                        width,
+                        height,
+                        position_ms,
+                        seq: _,
+                    } => {
+                        if let Some(ref r) = shm {
+                            if let Ok(frame) = r.read_frame(width, height) {
+                                // Drop stale frame if UI is behind so playback stays real-time.
+                                let _ = tx.try_send(VideoMessage::Frame {
+                                    width: frame.width,
+                                    height: frame.height,
+                                    position_ms,
+                                    bgra: frame.bgra,
+                                });
+                            }
+                        }
+                    }
+                    VideoEvent::State {
+                        playing,
+                        position_ms,
+                    } => {
+                        let _ = tx.try_send(VideoMessage::State {
+                            playing,
+                            position_ms,
+                        });
+                    }
+                    VideoEvent::Ended => {
+                        let _ = tx.send_blocking(VideoMessage::Ended);
+                        break;
+                    }
+                    VideoEvent::Error { message } => {
+                        let _ = tx.send_blocking(VideoMessage::Error(message));
+                        break;
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            child: Arc::new(Mutex::new(Some(child))),
+            stdin: Arc::new(Mutex::new(stdin)),
+            rx,
+        })
+    }
+
+    pub fn send(&self, cmd: VideoCommand) {
+        if let Ok(mut guard) = self.stdin.lock() {
+            if let Some(stdin) = guard.as_mut() {
+                if let Ok(line) = serde_json::to_string(&cmd) {
+                    let _ = writeln!(stdin, "{line}");
+                    let _ = stdin.flush();
+                }
+            }
+        }
+    }
+
+    pub fn stop(&self) {
+        self.send(VideoCommand::Quit);
+        if let Ok(mut guard) = self.stdin.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+impl Drop for VideoSession {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+

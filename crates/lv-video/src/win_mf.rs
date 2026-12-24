@@ -1,0 +1,1530 @@
+use anyhow::{Context, Result, bail};
+use lv_platform::ShmFrameWriter;
+use lv_platform::WasapiOutput;
+use lv_platform::ipc::{MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH, VideoCommand, VideoEvent};
+use std::io::{self, BufRead};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+use windows::Win32::Media::MediaFoundation::MFAudioFormat_Float;
+use windows::Win32::Media::MediaFoundation::{
+    IMF2DBuffer, IMF2DBuffer2, IMFMediaType, IMFSourceReader, MF2DBuffer_LockFlags_Read,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AUDIO_NUM_CHANNELS,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+    MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+    MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_VERSION, MFCreateAttributes,
+    MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video,
+    MFShutdown, MFStartup, MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoFormat_RGB32,
+    MFVideoFormat_YUY2, MFSTARTUP_FULL,
+};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::core::{GUID, HSTRING, Interface};
+
+struct MfGuard;
+
+impl MfGuard {
+    fn init() -> Result<Self> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            MFStartup(MF_VERSION, MFSTARTUP_FULL).context("MFStartup failed")?;
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for MfGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = MFShutdown();
+            CoUninitialize();
+        }
+    }
+}
+
+fn unpack_u64_pair(val: u64) -> (u32, u32) {
+    ((val >> 32) as u32, (val & 0xFFFF_FFFF) as u32)
+}
+
+fn get_duration_ms(reader: &IMFSourceReader) -> u64 {
+    unsafe {
+        match reader.GetPresentationAttribute(
+            MF_SOURCE_READER_MEDIASOURCE.0 as u32,
+            &MF_PD_DURATION,
+        ) {
+            Ok(prop) => {
+                // Convert PROPVARIANT VT_UI8/VT_I8 (100-ns units) to ms via i64/u64 extraction.
+                if let Ok(hns) = u64::try_from(&prop) {
+                    return hns / 10_000;
+                }
+                if let Ok(hns) = i64::try_from(&prop) {
+                    return (hns.max(0) as u64) / 10_000;
+                }
+                0
+            }
+            Err(_) => 0,
+        }
+    }
+}
+
+fn seek_reader(reader: &IMFSourceReader, position_ms: u64) {
+    let hns = (position_ms as i64) * 10_000;
+    let var = PROPVARIANT::from(hns);
+    unsafe {
+        let res = reader.SetCurrentPosition(&GUID::zeroed(), &var);
+        if std::env::var_os("LV_MF_DEBUG").is_some() {
+            eprintln!("[mf] SetCurrentPosition({position_ms}ms) -> {res:?}");
+        }
+    }
+}
+
+fn fit_within(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if src_w <= max_w && src_h <= max_h {
+        return (src_w, src_h);
+    }
+    let scale = (max_w as f64 / src_w as f64).min(max_h as f64 / src_h as f64);
+    let out_w = ((src_w as f64 * scale).round() as u32).max(1);
+    let out_h = ((src_h as f64 * scale).round() as u32).max(1);
+    (out_w, out_h)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BitstreamColor {
+    matrix: Option<u8>,
+    full_range: Option<bool>,
+    primaries: Option<u8>,
+    transfer: Option<u8>,
+}
+
+/// Minimal MSB-first bit reader used to pull the VUI colour description out of
+/// H.264/HEVC SPS NAL units.
+struct BitReader<'a> {
+    data: &'a [u8],
+    bit: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bit: 0 }
+    }
+
+    fn u(&mut self, n: u32) -> Option<u32> {
+        if n == 0 || n > 32 {
+            return (n == 0).then_some(0);
+        }
+        let mut v = 0u32;
+        for _ in 0..n {
+            let byte = *self.data.get(self.bit / 8)?;
+            let b = (byte >> (7 - (self.bit % 8))) & 1;
+            v = (v << 1) | b as u32;
+            self.bit += 1;
+        }
+        Some(v)
+    }
+
+    fn flag(&mut self) -> Option<bool> {
+        Some(self.u(1)? != 0)
+    }
+
+    fn ue(&mut self) -> Option<u32> {
+        let mut zeros = 0u32;
+        while self.u(1)? == 0 {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        let rest = if zeros == 0 { 0 } else { self.u(zeros)? };
+        Some(((1u32 << zeros) - 1) + rest)
+    }
+
+    fn se(&mut self) -> Option<i32> {
+        let k = self.ue()?;
+        let mag = ((k + 1) / 2) as i32;
+        Some(if k % 2 == 1 { mag } else { -mag })
+    }
+}
+
+/// Strip emulation-prevention bytes (00 00 03 -> 00 00) from a NAL payload.
+fn rbsp_from_nal(nal: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(nal.len());
+    let mut zeros = 0usize;
+    for &b in nal {
+        if zeros >= 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        out.push(b);
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+    }
+    out
+}
+
+/// Split an Annex B byte stream into NAL units (start-code delimited).
+fn annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let n = data.len();
+    let mut i = 0usize;
+    let mut start: Option<usize> = None;
+    while i + 2 < n {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            if let Some(s) = start.take() {
+                if s < i {
+                    out.push(&data[s..i]);
+                }
+            }
+            i += 3;
+            start = Some(i);
+        } else if i + 3 < n
+            && data[i] == 0
+            && data[i + 1] == 0
+            && data[i + 2] == 0
+            && data[i + 3] == 1
+        {
+            if let Some(s) = start.take() {
+                if s < i {
+                    out.push(&data[s..i]);
+                }
+            }
+            i += 4;
+            start = Some(i);
+        } else {
+            i += 1;
+        }
+    }
+    if let Some(s) = start {
+        if s < n {
+            out.push(&data[s..]);
+        }
+    }
+    out
+}
+
+fn skip_h264_scaling_list(r: &mut BitReader, size: usize) -> Option<()> {
+    let mut last = 8i32;
+    let mut next = 8i32;
+    for _ in 0..size {
+        if next != 0 {
+            next = (last + r.se()? + 256) % 256;
+        }
+        last = if next == 0 { last } else { next };
+    }
+    Some(())
+}
+
+/// Parse the VUI colour description from an H.264 sequence parameter set.
+fn parse_h264_sps_color(seq: &[u8]) -> Option<BitstreamColor> {
+    let nals = annex_b_nals(seq);
+    let mut sps: Option<&[u8]> = None;
+    if nals.is_empty() {
+        // Possibly AVCC length-prefixed (4-byte length before the NAL).
+        if seq.len() > 5 {
+            let len = u32::from_be_bytes([seq[0], seq[1], seq[2], seq[3]]) as usize;
+            if len > 0 && 4 + len <= seq.len() && seq[4] & 0x1f == 7 {
+                sps = Some(&seq[4..4 + len]);
+            }
+        }
+        if sps.is_none() && !seq.is_empty() && seq[0] & 0x1f == 7 {
+            sps = Some(seq);
+        }
+    } else {
+        sps = nals
+            .iter()
+            .find(|nal| !nal.is_empty() && nal[0] & 0x1f == 7)
+            .copied();
+    }
+    let sps = sps?;
+    if sps.len() < 2 {
+        return None;
+    }
+    let rbsp = rbsp_from_nal(&sps[1..]);
+    let mut r = BitReader::new(&rbsp);
+    let profile_idc = r.u(8)? as u8;
+    r.u(8)?; // constraint flags + reserved
+    r.u(8)?; // level_idc
+    r.ue()?; // seq_parameter_set_id
+    if matches!(
+        profile_idc,
+        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+    ) {
+        let chroma_format_idc = r.ue()?;
+        if chroma_format_idc == 3 {
+            r.u(1)?; // separate_colour_plane_flag
+        }
+        r.ue()?; // bit_depth_luma_minus8
+        r.ue()?; // bit_depth_chroma_minus8
+        r.u(1)?; // qpprime_y_zero_transform_bypass_flag
+        if r.flag()? {
+            let count = if chroma_format_idc != 3 { 8 } else { 12 };
+            for i in 0..count {
+                if r.flag()? {
+                    skip_h264_scaling_list(&mut r, if i < 6 { 16 } else { 64 })?;
+                }
+            }
+        }
+    }
+    r.ue()?; // log2_max_frame_num_minus4
+    let poc_type = r.ue()?;
+    if poc_type == 0 {
+        r.ue()?; // log2_max_pic_order_cnt_lsb_minus4
+    } else if poc_type == 1 {
+        r.u(1)?; // delta_pic_order_always_zero_flag
+        r.se()?; // offset_for_non_ref_pic
+        r.se()?; // offset_for_top_to_bottom_field
+        let n = r.ue()?;
+        for _ in 0..n.min(256) {
+            r.se()?;
+        }
+    }
+    r.ue()?; // max_num_ref_frames
+    r.u(1)?; // gaps_in_frame_num_value_allowed_flag
+    r.ue()?; // pic_width_in_mbs_minus1
+    r.ue()?; // pic_height_in_map_units_minus1
+    let frame_mbs_only = r.flag()?;
+    if !frame_mbs_only {
+        r.u(1)?; // mb_adaptive_frame_field_flag
+    }
+    r.u(1)?; // direct_8x8_inference_flag
+    if r.flag()? {
+        // frame_cropping_flag
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+    }
+    if !r.flag()? {
+        return Some(BitstreamColor::default());
+    }
+    parse_vui_color(&mut r)
+}
+
+fn parse_vui_color(r: &mut BitReader) -> Option<BitstreamColor> {
+    let mut color = BitstreamColor::default();
+    if r.flag()? {
+        // aspect_ratio_info_present_flag
+        let idc = r.u(8)?;
+        if idc == 255 {
+            r.u(16)?; // sar_width
+            r.u(16)?; // sar_height
+        }
+    }
+    if r.flag()? {
+        r.u(1)?; // overscan_appropriate_flag
+    }
+    if r.flag()? {
+        // video_signal_type_present_flag
+        r.u(3)?; // video_format
+        color.full_range = Some(r.flag()?);
+        if r.flag()? {
+            // colour_description_present_flag
+            color.primaries = Some(r.u(8)? as u8);
+            color.transfer = Some(r.u(8)? as u8);
+            color.matrix = Some(r.u(8)? as u8);
+        }
+    }
+    Some(color)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum YuvMatrix {
+    Bt601,
+    Bt709,
+    Bt2020,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct YuvColor {
+    matrix: YuvMatrix,
+    full_range: bool,
+}
+
+impl YuvColor {
+    /// Resolve the YUV matrix and range. Media Foundation's reported attributes
+    /// win; when it has none (common for fragmented MP4 DASH streams), fall
+    /// back to the H.264 SPS VUI colour description, then to the standard
+    /// HD/SD defaults.
+    fn from_attrs(
+        matrix: Option<u32>,
+        range: Option<u32>,
+        primaries: Option<u32>,
+        height: u32,
+        bitstream: Option<BitstreamColor>,
+    ) -> Self {
+        let bs = bitstream.unwrap_or_default();
+        // MF_MT_YUV_MATRIX: 1 = BT.709, 2 = BT.601, 3 = SMPTE 240M,
+        // 4/5 = BT.2020 (10/12 bit).
+        let matrix = match matrix {
+            Some(2) => YuvMatrix::Bt601,
+            Some(1) | Some(3) => YuvMatrix::Bt709,
+            Some(4) | Some(5) => YuvMatrix::Bt2020,
+            _ => match bs.matrix {
+                // ITU-T H.264 Table E-4 matrix_coefficients.
+                Some(4) | Some(5) | Some(6) => YuvMatrix::Bt601,
+                Some(1) | Some(7) => YuvMatrix::Bt709,
+                Some(9) | Some(10) => YuvMatrix::Bt2020,
+                _ if primaries == Some(9) || bs.primaries == Some(9) => YuvMatrix::Bt2020,
+                _ if height >= 720 => YuvMatrix::Bt709,
+                _ if bs.primaries.is_some() || bs.transfer.is_some() => {
+                    // Signalled as SD but no matrix: SD legacy defaults to 601.
+                    YuvMatrix::Bt601
+                }
+                _ => YuvMatrix::Bt601,
+            },
+        };
+        // MF_MT_VIDEO_NOMINAL_RANGE: 1 = full 0-255; 2/3 = limited (16-235).
+        // Unknown defaults to limited, which is what almost all video uses.
+        let full_range = match range {
+            Some(1) => true,
+            Some(2) | Some(3) => false,
+            _ => bs.full_range.unwrap_or(false),
+        };
+        Self { matrix, full_range }
+    }
+}
+
+/// Convert a decoded frame directly into viewer-sized BGRA. Supports both
+/// decoder-native NV12 (YUV 4:2:0) and packed RGB32/BGRA sources, doing
+/// nearest-neighbor downscaling in the same pass. Only the pixels actually
+/// displayed are converted, which keeps 4K/8K playback well ahead of real time.
+#[allow(clippy::too_many_arguments)]
+fn convert_frame_to_bgra(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    src_stride: usize,
+    nv12: bool,
+    chroma_base: usize,
+    color: YuvColor,
+    dst: &mut [u8],
+    dst_w: usize,
+    dst_h: usize,
+) {
+    let x_step = (src_w << 16) / dst_w.max(1);
+    let y_step = (src_h << 16) / dst_h.max(1);
+    if nv12 {
+        let uv_base = chroma_base.min(src.len());
+        let (y_plane, uv_plane) = src.split_at(uv_base);
+        // 16.16 fixed-point YUV -> RGB tables. Coefficients depend on both the
+        // colour matrix and the nominal range: treating full-range footage as
+        // limited (or BT.601 as BT.709) shifts colours noticeably, especially
+        // reds and skin tones.
+        let (y_off, y_gain, rv, gu, gv, bu): (i32, i32, i32, i32, i32, i32) =
+            match (color.matrix, color.full_range) {
+                (YuvMatrix::Bt709, false) => (16, 76309, 117489, -13975, -34925, 138438),
+                (YuvMatrix::Bt709, true) => (0, 65536, 103206, -12276, -30679, 121609),
+                (YuvMatrix::Bt601, false) => (16, 76309, 104597, -25675, -53279, 132201),
+                (YuvMatrix::Bt601, true) => (0, 65536, 91881, -22553, -46802, 116130),
+                (YuvMatrix::Bt2020, false) => (16, 76309, 110014, -12277, -42626, 140363),
+                (YuvMatrix::Bt2020, true) => (0, 65536, 96639, -10784, -37444, 123299),
+            };
+        let mut y_tab = [0i32; 256];
+        let mut rv_tab = [0i32; 256];
+        let mut gu_tab = [0i32; 256];
+        let mut gv_tab = [0i32; 256];
+        let mut bu_tab = [0i32; 256];
+        for i in 0..256 {
+            let y = i as i32;
+            y_tab[i] = (y - y_off) * y_gain;
+            let c = y - 128;
+            rv_tab[i] = rv * c;
+            gu_tab[i] = gu * c;
+            gv_tab[i] = gv * c;
+            bu_tab[i] = bu * c;
+        }
+        let max_x = src_w.saturating_sub(1);
+        for dy in 0..dst_h {
+            let sy = ((dy * y_step) >> 16).min(src_h.saturating_sub(1));
+            let y_row = &y_plane[sy * src_stride..sy * src_stride + src_w];
+            let c_row = (sy >> 1) * src_stride;
+            let uv_row = &uv_plane[c_row..c_row + src_stride];
+            let dst_row = &mut dst[dy * dst_w * 4..(dy + 1) * dst_w * 4];
+            let mut sx_fp = 0usize;
+            for dx in 0..dst_w {
+                let sx = (sx_fp >> 16).min(max_x);
+                sx_fp += x_step;
+                let yv = y_tab[y_row[sx] as usize];
+                let cx = sx & !1;
+                let u = uv_row[cx] as usize;
+                let v = uv_row[cx + 1] as usize;
+                let r = ((yv + rv_tab[v] + 32768) >> 16).clamp(0, 255) as u8;
+                let g = ((yv + gu_tab[u] + gv_tab[v] + 32768) >> 16).clamp(0, 255) as u8;
+                let b = ((yv + bu_tab[u] + 32768) >> 16).clamp(0, 255) as u8;
+                let d = dx * 4;
+                dst_row[d] = b;
+                dst_row[d + 1] = g;
+                dst_row[d + 2] = r;
+                dst_row[d + 3] = 255;
+            }
+        }
+    } else {
+        let max_x = src_w.saturating_sub(1);
+        for dy in 0..dst_h {
+            let sy = ((dy * y_step) >> 16).min(src_h.saturating_sub(1));
+            let src_row = &src[sy * src_stride..sy * src_stride + src_w * 4];
+            let dst_row = &mut dst[dy * dst_w * 4..(dy + 1) * dst_w * 4];
+            let mut sx_fp = 0usize;
+            for dx in 0..dst_w {
+                let sx = (sx_fp >> 16).min(max_x);
+                sx_fp += x_step;
+                let s = sx * 4;
+                let d = dx * 4;
+                dst_row[d] = src_row[s];
+                dst_row[d + 1] = src_row[s + 1];
+                dst_row[d + 2] = src_row[s + 2];
+                dst_row[d + 3] = 255;
+            }
+        }
+    }
+}
+
+pub fn run_player(
+    path: &str,
+    max_w: u32,
+    max_h: u32,
+    start_ms: u64,
+    emit: fn(&VideoEvent),
+) -> Result<()> {
+    let _mf = MfGuard::init()?;
+
+    let attrs = unsafe {
+        let mut a = None;
+        MFCreateAttributes(&mut a, 3).context("MFCreateAttributes failed")?;
+        let attrs = a.context("MFCreateAttributes returned None")?;
+        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+        let _ = attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
+        attrs
+    };
+
+    let hpath = HSTRING::from(path);
+    let reader: IMFSourceReader = unsafe { MFCreateSourceReaderFromURL(&hpath, &attrs) }
+        .with_context(|| format!("Media Foundation could not open {path}"))?;
+
+    // Inspect the native video type first so the RGB32 request can carry the
+    // target (viewer-sized) frame dimensions for hardware/GPU scaling.
+    let native_type = unsafe {
+        reader
+            .GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
+            .ok()
+    };
+    let (native_w, native_h) = native_type
+        .as_ref()
+        .and_then(|t| unsafe { t.GetUINT64(&MF_MT_FRAME_SIZE).ok() })
+        .map(unpack_u64_pair)
+        .unwrap_or((0, 0));
+    let (fps_num, fps_den) = native_type
+        .as_ref()
+        .and_then(|t| unsafe { t.GetUINT64(&MF_MT_FRAME_RATE).ok() })
+        .map(unpack_u64_pair)
+        .unwrap_or((30, 1));
+    let frame_interval = if fps_num > 0 && fps_den > 0 {
+        Duration::from_secs_f64((fps_den as f64 / fps_num as f64).clamp(1.0 / 120.0, 1.0))
+    } else {
+        Duration::from_millis(33)
+    };
+    let _ = (native_w, native_h);
+
+    // Prefer decoder-native NV12 output (no Media Foundation RGB conversion
+    // pass); we colour-convert and downscale straight to the viewer size for
+    // just the displayed pixels. This is dramatically faster for 4K/8K
+    // sources, which otherwise can't keep up with real-time playback and
+    // drift out of sync with audio. Fall back to RGB32 if NV12 is rejected.
+    let mut nv12 = false;
+    let mut configured = false;
+    {
+        let nv12_type: IMFMediaType =
+            unsafe { MFCreateMediaType().context("MFCreateMediaType failed")? };
+        let ok = unsafe {
+            nv12_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).is_ok()
+                && nv12_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).is_ok()
+                && reader
+                    .SetCurrentMediaType(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                        None,
+                        &nv12_type,
+                    )
+                    .is_ok()
+        };
+        if ok {
+            nv12 = true;
+            configured = true;
+        }
+    }
+    if !configured {
+        let target_type: IMFMediaType =
+            unsafe { MFCreateMediaType().context("MFCreateMediaType failed")? };
+        unsafe {
+            target_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            target_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            reader
+                .SetCurrentMediaType(
+                    MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                    None,
+                    &target_type,
+                )
+                .context("failed to configure RGB32 output on video stream")?;
+        }
+    }
+
+    let current_type = unsafe {
+        reader
+            .GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
+            .context("GetCurrentMediaType failed")?
+    };
+
+    let (width, height) = unsafe {
+        let packed = current_type
+            .GetUINT64(&MF_MT_FRAME_SIZE)
+            .context("missing MF_MT_FRAME_SIZE")?;
+        unpack_u64_pair(packed)
+    };
+
+    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        bail!("unsupported video dimensions: {width}x{height}");
+    }
+
+    // Row stride for NV12 output (usually == width; may be padded).
+    let mut src_stride = width as usize;
+    if nv12 {
+        if let Ok(v) = unsafe { current_type.GetUINT32(&MF_MT_DEFAULT_STRIDE) } {
+            let signed = v as i32;
+            if signed != 0 {
+                src_stride = signed.unsigned_abs() as usize;
+            }
+        }
+    }
+
+    let (out_w, out_h) = fit_within(width, height, max_w, max_h);
+    if out_w == 0
+        || out_h == 0
+        || out_w > MAX_FRAME_WIDTH
+        || out_h > MAX_FRAME_HEIGHT
+    {
+        bail!("unsupported output dimensions: {out_w}x{out_h}");
+    }
+    // Media Foundation may report colour metadata on the native (decoder)
+    // type and/or on the NV12 type we negotiated; check both.
+    let type_attr = |guid: &GUID| -> Option<u32> {
+        unsafe { current_type.GetUINT32(guid).ok() }.or_else(|| {
+            native_type
+                .as_ref()
+                .and_then(|t| unsafe { t.GetUINT32(guid).ok() })
+        })
+    };
+    let matrix_attr = type_attr(&MF_MT_YUV_MATRIX);
+    let range_attr = type_attr(&MF_MT_VIDEO_NOMINAL_RANGE);
+    let primaries_attr = type_attr(&MF_MT_VIDEO_PRIMARIES);
+    let transfer_attr = type_attr(&MF_MT_TRANSFER_FUNCTION);
+    let mut seq_header: Option<Vec<u8>> = None;
+    if let Some(t) = native_type.as_ref() {
+        unsafe {
+            if let Ok(sz) =
+                t.GetBlobSize(&windows::Win32::Media::MediaFoundation::MF_MT_MPEG_SEQUENCE_HEADER)
+            {
+                let mut buf = vec![0u8; sz as usize];
+                if t.GetBlob(
+                    &windows::Win32::Media::MediaFoundation::MF_MT_MPEG_SEQUENCE_HEADER,
+                    &mut buf,
+                    None,
+                )
+                .is_ok()
+                {
+                    seq_header = Some(buf);
+                }
+            }
+        }
+    }
+    let bitstream_color = seq_header.as_deref().and_then(parse_h264_sps_color);
+    let yuv_color = YuvColor::from_attrs(
+        matrix_attr,
+        range_attr,
+        primaries_attr,
+        height,
+        bitstream_color,
+    );
+    if std::env::var_os("LV_MF_DEBUG").is_some() {
+        eprintln!(
+            "[mf] bitstream_color={:?} seq_header_len={:?}",
+            bitstream_color,
+            seq_header.as_ref().map(|h| h.len())
+        );
+        let subtype = unsafe { current_type.GetGUID(&MF_MT_SUBTYPE).ok() };
+        let native_subtype = native_type
+            .as_ref()
+            .and_then(|t| unsafe { t.GetGUID(&MF_MT_SUBTYPE).ok() });
+        eprintln!(
+            "[mf] subtype={} native_subtype={} matrix={:?}->{:?} range={:?}->full={} primaries={:?} transfer={:?}",
+            if subtype == Some(MFVideoFormat_NV12) {
+                "NV12".to_string()
+            } else {
+                format!("{subtype:?}")
+            },
+            if native_subtype == Some(MFVideoFormat_P010) {
+                "P010".to_string()
+            } else if native_subtype == Some(MFVideoFormat_NV12) {
+                "NV12".to_string()
+            } else if native_subtype == Some(MFVideoFormat_YUY2) {
+                "YUY2".to_string()
+            } else if native_subtype == Some(MFVideoFormat_RGB32) {
+                "RGB32".to_string()
+            } else {
+                format!("{native_subtype:?}")
+            },
+            matrix_attr,
+            yuv_color.matrix,
+            range_attr,
+            yuv_color.full_range,
+            primaries_attr,
+            transfer_attr,
+        );
+        eprintln!(
+            "[mf] video {}x{} (stride {}) -> output {}x{} ({})",
+            width,
+            height,
+            src_stride,
+            out_w,
+            out_h,
+            if nv12 { "NV12" } else { "RGB32" }
+        );
+    }
+
+    let duration_ms = get_duration_ms(&reader);
+    let pid = std::process::id();
+    let shm_name = format!("Local\\lv_video_shm_{pid}");
+    let mut shm = ShmFrameWriter::create(&shm_name)?;
+
+    // ---- Audio setup ----
+    // Try to configure the first audio stream for float32 PCM output.
+    // If the file has no audio track this is not fatal.
+    let mut wasapi: Option<WasapiOutput> = None;
+    let mut audio_channels = 2u16;
+    {
+        // Missing audio track (or an unsupported one) is not fatal: play the
+        // video without sound. Keep the `?` inside a closure so failures stay
+        // local to this block instead of aborting the whole player.
+        let configure_audio = || -> Result<IMFMediaType> {
+            unsafe {
+                let at = MFCreateMediaType().context("MFCreateMediaType (audio) failed")?;
+                at.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                at.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
+                reader
+                    .SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, None, &at)
+                    .context("SetCurrentMediaType audio failed")?;
+                reader
+                    .GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32)
+                    .context("GetCurrentMediaType audio failed")
+            }
+        };
+        if let Ok(at) = configure_audio() {
+            let sample_rate = unsafe {
+                at.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(44100)
+            };
+            let channels = unsafe {
+                at.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2) as u16
+            };
+            audio_channels = channels;
+            // Open WASAPI output (starts paused; playback starts once the
+            // endpoint buffer has been prefilled). If it fails (e.g. no audio
+            // device), continue without audio.
+            match WasapiOutput::open(sample_rate, channels) {
+                Ok(w) => wasapi = Some(w),
+                Err(e) => {
+                    // Non-fatal: video plays without audio.
+                    eprintln!("WASAPI init failed (continuing without audio): {e}");
+                }
+            }
+        }
+    }
+
+    emit(&VideoEvent::Ready {
+        width: out_w,
+        height: out_h,
+        duration_ms,
+        shm_name: shm.name().to_string(),
+    });
+
+    // Spawn stdin command reader thread so playback never blocks waiting for commands.
+    let (cmd_tx, cmd_rx) = mpsc::channel::<VideoCommand>();
+    thread::spawn(move || {
+        let stdin = io::stdin();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            if let Ok(cmd) = serde_json::from_str::<VideoCommand>(&line) {
+                if cmd_tx.send(cmd).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = cmd_tx.send(VideoCommand::Quit);
+    });
+
+    let mut playing = true;
+    let mut seq = 0u64;
+    let mut last_pos_ms = 0u64;
+    let mut next_tick = Instant::now();
+    // Wall-clock anchor: `play_clock + media_time == when that media time is
+    // due`. Video frames are scheduled against it and audio is fed to WASAPI
+    // in real time, keeping both in sync.
+    let mut play_clock = Instant::now();
+    let mut audio_started = false;
+    // Media timestamp (ms) of the next audio frame to write to WASAPI. Used to
+    // align audio PTS with the video timeline (offset/delayed audio tracks) and
+    // to drive the video clock from the audio device's playback position.
+    let mut audio_write_pos_ms: Option<u64> = None;
+    let mut audio_eof = false;
+    let mf_debug = std::env::var_os("LV_MF_DEBUG").is_some();
+    let mut frame_buf = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
+    let dump_path = std::env::var_os("LV_MF_DUMP_FRAME").map(std::path::PathBuf::from);
+    let mut dumped_frame = false;
+    // Discard decoded frames before this PTS (seek/start target accuracy).
+    let mut min_pos_ms = 0u64;
+    // Used when the viewer restarts a stream at a different quality and wants
+    // playback to resume where the previous rendition left off.
+    if start_ms > 0 {
+        seek_reader(&reader, start_ms);
+        last_pos_ms = start_ms;
+        min_pos_ms = start_ms;
+        play_clock = Instant::now() - Duration::from_millis(start_ms);
+    }
+
+    loop {
+        // Drain pending commands.
+        let mut quit = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                VideoCommand::Play => {
+                    if !playing {
+                        playing = true;
+                        let now = Instant::now();
+                        play_clock = now - Duration::from_millis(last_pos_ms);
+                        next_tick = now;
+                        if let Some(ref mut w) = wasapi {
+                            if audio_started {
+                                w.resume();
+                            }
+                        }
+                        emit(&VideoEvent::State {
+                            playing: true,
+                            position_ms: last_pos_ms,
+                        });
+                    }
+                }
+                VideoCommand::Pause => {
+                    if playing {
+                        playing = false;
+                        if let Some(ref mut w) = wasapi {
+                            w.pause();
+                        }
+                        emit(&VideoEvent::State {
+                            playing: false,
+                            position_ms: last_pos_ms,
+                        });
+                    }
+                }
+                VideoCommand::Seek { position_ms } => {
+                    seek_reader(&reader, position_ms);
+                    last_pos_ms = position_ms;
+                    audio_write_pos_ms = None;
+                    audio_eof = false;
+                    if let Some(ref mut w) = wasapi {
+                        w.reset();
+                        audio_started = false;
+                    }
+                    let now = Instant::now();
+                    play_clock = now - Duration::from_millis(last_pos_ms);
+                    next_tick = now;
+                    // Decode one preview frame immediately after seek.
+                    if let Some((pos, eof)) = decode_next_frame(
+                        &reader,
+                        width,
+                        height,
+                        src_stride,
+                        nv12,
+                        yuv_color,
+                        &mut frame_buf,
+                        out_w,
+                        out_h,
+                        position_ms,
+                    )? {
+                        if eof {
+                            emit(&VideoEvent::Ended);
+                            return Ok(());
+                        }
+                        seq += 1;
+                        last_pos_ms = pos;
+                        play_clock = Instant::now() - Duration::from_millis(pos);
+                        shm.write_frame(out_w, out_h, seq, &frame_buf)?;
+                        emit(&VideoEvent::Frame {
+                            width: out_w,
+                            height: out_h,
+                            position_ms: pos,
+                            seq,
+                        });
+                    }
+                }
+                VideoCommand::Volume { level } => {
+                    if let Some(ref w) = wasapi {
+                        w.set_volume(level);
+                    }
+                }
+                VideoCommand::Quit => {
+                    quit = true;
+                }
+            }
+        }
+        if quit {
+            break;
+        }
+
+        if !playing {
+            // Poll for Play/Seek/Quit without busy-waiting.
+            thread::sleep(Duration::from_millis(15));
+            continue;
+        }
+
+        // Audio is produced only as fast as WASAPI drains it: top the endpoint
+        // buffer up to a small lead and otherwise leave it alone. This replaces
+        // the old per-video-frame draining that overproduced and dropped samples.
+        if audio_started {
+            if let Some(ref mut w) = wasapi {
+                if !audio_eof {
+                    let more = pump_audio(
+                        &reader,
+                        w,
+                        audio_channels,
+                        AUDIO_LEAD_MS,
+                        &mut audio_write_pos_ms,
+                    )?;
+                    if !more {
+                        audio_eof = true;
+                    }
+                }
+                // Lock the video clock to the audio device's actual playback
+                // position (written media time minus frames still queued in
+                // WASAPI). This removes long-term drift between the system
+                // clock and the audio endpoint clock and keeps lip-sync tight.
+                let buffered = w.buffered_frames();
+                if !audio_eof || buffered > 0 {
+                    if let Some(write_pos) = audio_write_pos_ms {
+                        let buffered_ms =
+                            buffered as u64 * 1000 / (w.sample_rate().max(1) as u64);
+                        let played_ms = write_pos.saturating_sub(buffered_ms);
+                        play_clock = Instant::now() - Duration::from_millis(played_ms);
+                    }
+                }
+            }
+        }
+
+        let now = Instant::now();
+        if now < next_tick {
+            thread::sleep((next_tick - now).min(Duration::from_millis(5)));
+            continue;
+        }
+
+        let decode_min_pos = min_pos_ms;
+        min_pos_ms = 0;
+        match decode_next_frame(
+            &reader,
+            width,
+            height,
+            src_stride,
+            nv12,
+            yuv_color,
+            &mut frame_buf,
+            out_w,
+            out_h,
+            decode_min_pos,
+        )? {
+            Some((_pos, true)) => {
+                // Let the queued audio tail finish before reporting the end.
+                if let Some(ref w) = wasapi {
+                    let deadline = Instant::now() + Duration::from_millis(400);
+                    while w.buffered_frames() > 0 && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                emit(&VideoEvent::Ended);
+                break;
+            }
+            Some((pos, false)) => {
+                if audio_started {
+                    // Frames whose presentation time is already well in the
+                    // past relative to the audio clock (slow 4K/60 decode,
+                    // long stalls) are skipped instead of shown late, so video
+                    // never drifts behind the audio.
+                    let due = play_clock + Duration::from_millis(pos);
+                    let now = Instant::now();
+                    if now.saturating_duration_since(due) > Duration::from_millis(150) {
+                        last_pos_ms = pos;
+                        next_tick = now;
+                        if mf_debug {
+                            eprintln!(
+                                "[mf {:.2}] drop late frame pos={}ms (late {}ms)",
+                                mf_ts(),
+                                pos,
+                                now.saturating_duration_since(due).as_millis()
+                            );
+                        }
+                        continue;
+                    }
+                }
+                seq += 1;
+                last_pos_ms = pos;
+                shm.write_frame(out_w, out_h, seq, &frame_buf)?;
+                if !dumped_frame && pos >= 1000 {
+                    if let Some(ref p) = dump_path {
+                        dump_frame_bmp(p, &frame_buf, out_w, out_h);
+                        dumped_frame = true;
+                    }
+                }
+
+                emit(&VideoEvent::Frame {
+                    width: out_w,
+                    height: out_h,
+                    position_ms: pos,
+                    seq,
+                });
+
+                if let Some(ref mut w) = wasapi {
+                    if !audio_started {
+                        // Prefill the endpoint buffer (aligned to this frame's
+                        // presentation time), start audio and anchor the video
+                        // clock to the frame PTS.
+                        audio_write_pos_ms = Some(pos);
+                        let more = pump_audio(
+                            &reader,
+                            w,
+                            audio_channels,
+                            120,
+                            &mut audio_write_pos_ms,
+                        )?;
+                        audio_eof = !more;
+                        w.start();
+                        audio_started = true;
+                        let now = Instant::now();
+                        play_clock = now - Duration::from_millis(pos);
+                        next_tick = now + frame_interval;
+                    } else {
+                        // Schedule the next frame against the (audio-locked)
+                        // wall clock using the frame PTS.
+                        next_tick =
+                            play_clock + Duration::from_millis(pos) + frame_interval;
+                        let now2 = Instant::now();
+                        if next_tick + Duration::from_millis(500) < now2 {
+                            // Fell far behind (long stall): resync the clock.
+                            play_clock = now2 - Duration::from_millis(pos) - frame_interval;
+                            next_tick = now2;
+                        }
+                        if mf_debug {
+                            eprintln!(
+                                "[mf {:.2}] frame pos={}ms buffered_audio={}ms",
+                                mf_ts(),
+                                pos,
+                                w.buffered_frames() as u64 * 1000
+                                    / (w.sample_rate().max(1) as u64)
+                            );
+                        }
+                    }
+                } else {
+                    next_tick = next_tick + frame_interval;
+                    if next_tick < Instant::now() {
+                        next_tick = Instant::now();
+                    }
+                }
+            }
+            None => {
+                // Transient empty sample; keep polling.
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// How much decoded audio to keep queued in the WASAPI endpoint buffer.
+/// Large enough to ride out scheduling/network jitter, small enough that
+/// pause/seek feel immediate.
+const AUDIO_LEAD_MS: u64 = 300;
+
+/// Top up the audio endpoint buffer to `AUDIO_LEAD_MS` of queued sound by
+/// reading decoded float32 samples from the source reader. Returns immediately
+/// when enough audio is already buffered, so WASAPI's real-time drain paces
+/// audio production (and with it, the video clock in the main loop).
+fn pump_audio(
+    reader: &IMFSourceReader,
+    wasapi: &mut WasapiOutput,
+    channels: u16,
+    lead_ms: u64,
+    write_pos_ms: &mut Option<u64>,
+) -> Result<bool> {
+    let channels = channels.max(1) as usize;
+    let sample_rate = wasapi.sample_rate().max(1) as u64;
+    let lead_frames = (sample_rate * lead_ms / 1000) as u32;
+    let mut more = true;
+    // Allow a few extra iterations for stale/leading samples dropped during
+    // PTS alignment.
+    for _ in 0..160 {
+        if wasapi.buffered_frames() >= lead_frames {
+            break;
+        }
+        let mut flags = 0u32;
+        let mut ts_hns = 0i64;
+        let mut sample_opt = None;
+        unsafe {
+            reader.ReadSample(
+                MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32,
+                0,
+                None,
+                Some(&mut flags),
+                Some(&mut ts_hns),
+                Some(&mut sample_opt),
+            )?;
+        }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+            more = false;
+            break;
+        }
+        let Some(sample) = sample_opt else { break };
+        let buffer = unsafe { sample.ConvertToContiguousBuffer()? };
+        let mut ptr = std::ptr::null_mut();
+        let mut cur_len = 0u32;
+        if unsafe { buffer.Lock(&mut ptr, None, Some(&mut cur_len)) }.is_err() {
+            break;
+        }
+        let total_frames = cur_len as usize / (channels * 4);
+        let dur_ms = total_frames as u64 * 1000 / sample_rate;
+        let sample_ts = (ts_hns.max(0) as u64) / 10_000;
+        let sample_end = sample_ts.saturating_add(dur_ms);
+        let target = match *write_pos_ms {
+            Some(t) => t,
+            None => {
+                *write_pos_ms = Some(sample_ts);
+                sample_ts
+            }
+        };
+        // 25 ms tolerance: ordinary contiguous samples line up exactly, this
+        // only absorbs rounding / AAC priming.
+        const TOL_MS: u64 = 25;
+        let mut drop_sample = false;
+        let mut silence_frames: u64 = 0;
+        let mut trim_frames: usize = 0;
+        if total_frames == 0 {
+            drop_sample = true;
+        } else if sample_end + TOL_MS < target {
+            // Entirely before the current video timeline position: drop it.
+            drop_sample = true;
+        } else if sample_ts > target + TOL_MS {
+            // Audio starts later than the video timeline: pad with silence so
+            // delayed audio tracks stay in sync. Never try to write more than
+            // fits in the endpoint buffer right now (the write must not block
+            // before playback has started).
+            let gap_frames = ((sample_ts - target) * sample_rate / 1000).min(sample_rate * 5);
+            let free = wasapi
+                .buffer_frames()
+                .saturating_sub(wasapi.buffered_frames()) as u64;
+            let room = free.saturating_sub(total_frames as u64);
+            silence_frames = gap_frames.min(room);
+        } else if sample_ts + TOL_MS < target {
+            // Sample overlaps the timeline position: skip its stale head.
+            let skip_ms = target - sample_ts;
+            let f = (skip_ms * sample_rate / 1000) as usize;
+            trim_frames = f.min(total_frames.saturating_sub(1));
+        }
+
+        let mut wrote_all = true;
+        if !drop_sample {
+            if silence_frames > 0 {
+                let zeros = vec![0f32; 4096 * channels];
+                let mut remaining = silence_frames;
+                while remaining > 0 && wrote_all {
+                    let n = remaining.min(4096) as usize;
+                    wrote_all = wasapi.write(&zeros[..n * channels])?;
+                    remaining -= n as u64;
+                }
+            }
+            if wrote_all {
+                let frames_left = total_frames.saturating_sub(trim_frames);
+                if frames_left > 0 {
+                    let samples = unsafe {
+                        std::slice::from_raw_parts(ptr as *const f32, total_frames * channels)
+                    };
+                    let slice = &samples[trim_frames * channels..];
+                    wrote_all = wasapi.write(slice)?;
+                    // The sample's PTS defines its end on the media timeline.
+                    *write_pos_ms = Some(sample_end.max(target));
+                }
+            }
+        }
+        unsafe {
+            let _ = buffer.Unlock();
+        }
+        if drop_sample {
+            continue;
+        }
+        if !wrote_all {
+            break;
+        }
+    }
+    Ok(more)
+}
+
+fn mf_ts() -> f64 {
+    use std::sync::OnceLock;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// Debug helper: write a BGRA frame as a 24-bit BMP (`LV_MF_DUMP_FRAME=<path>`).
+fn dump_frame_bmp(path: &std::path::Path, bgra: &[u8], w: u32, h: u32) {
+    let w = w as usize;
+    let h = h as usize;
+    let row = w * 4;
+    let src_row_bytes = w * 3;
+    let dst_row_bytes = (src_row_bytes + 3) & !3;
+    let pad = dst_row_bytes - src_row_bytes;
+    let img_size = dst_row_bytes * h;
+    let mut out = Vec::with_capacity(54 + img_size);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&((54 + img_size) as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(h as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(img_size as u32).to_le_bytes());
+    out.extend_from_slice(&2835u32.to_le_bytes());
+    out.extend_from_slice(&2835u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    for y in (0..h).rev() {
+        let src_row = &bgra[y * row..y * row + row];
+        for x in 0..w {
+            let p = &src_row[x * 4..x * 4 + 4];
+            out.push(p[0]);
+            out.push(p[1]);
+            out.push(p[2]);
+        }
+        for _ in 0..pad {
+            out.push(0);
+        }
+    }
+    let _ = std::fs::write(path, &out);
+}
+
+/// Work out the real row stride and NV12 chroma-plane offset from the decoded
+/// buffer size and (when available) the decoder's 2D-buffer pitch.
+///
+/// Media Foundation decoders pad rows/planes to macroblock alignment: a
+/// 1920x1080 frame is stored as 1920x1088 and an 854x480 frame uses an
+/// 864-byte row stride, with the chroma plane after the *padded* luma plane.
+fn nv12_layout(
+    avail: usize,
+    w: usize,
+    h: usize,
+    src_stride: usize,
+    pitch_hint: Option<usize>,
+) -> Option<(usize, usize)> {
+    if w == 0 || h == 0 || avail < w * h * 3 / 2 {
+        return None;
+    }
+    let align16 = (w + 15) & !15;
+    let mut chosen: Option<(usize, usize)> = None;
+    // The decoder's 2D buffer pitch is authoritative when it fits.
+    if let Some(p) = pitch_hint {
+        if p >= w && p * h * 3 / 2 <= avail {
+            let rows = (avail * 2 / 3) / p;
+            if rows >= h && rows <= h + 128 && p * rows * 3 / 2 <= avail {
+                chosen = Some((p, rows));
+            } else {
+                chosen = Some((p, h));
+            }
+        }
+    }
+    if chosen.is_none() {
+        // Prefer a stride that exactly accounts for the buffer as a padded
+        // 4:2:0 frame (e.g. 854 -> 864, 1080 -> 1088 rows).
+        if avail * 2 % 3 == 0 {
+            let yuv = avail * 2 / 3;
+            for cand in [align16, src_stride.max(w), w] {
+                if cand < w || yuv % cand != 0 {
+                    continue;
+                }
+                let rows = yuv / cand;
+                if rows >= h && rows <= h + 128 {
+                    chosen = Some((cand, rows));
+                    break;
+                }
+            }
+        }
+    }
+    let (stride, rows) = chosen.unwrap_or_else(|| {
+        let stride = if src_stride >= w && src_stride * h * 3 / 2 <= avail {
+            src_stride
+        } else if align16 * h * 3 / 2 <= avail {
+            align16
+        } else {
+            w
+        };
+        let rows = ((avail * 2 / 3) / stride).clamp(h, h + 128);
+        (stride, rows)
+    });
+    let chroma_base = stride.checked_mul(rows)?;
+    if chroma_base.checked_add(stride.checked_mul((h + 1) / 2)?)? <= avail {
+        return Some((stride, chroma_base));
+    }
+    // Last resort: tightly packed layout with the visible height.
+    let base = stride.checked_mul(h)?;
+    if base.checked_add(stride.checked_mul((h + 1) / 2)?)? <= avail {
+        Some((stride, base))
+    } else {
+        Some((w, w * h))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_next_frame(
+    reader: &IMFSourceReader,
+    width: u32,
+    height: u32,
+    src_stride: usize,
+    nv12: bool,
+    color: YuvColor,
+    dst_bgra: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    min_pos_ms: u64,
+) -> Result<Option<(u64, bool)>> {
+    let mf_debug = std::env::var_os("LV_MF_DEBUG").is_some();
+    let mut skipped = 0u32;
+    let (sample, timestamp_hns) = loop {
+        let mut flags = 0u32;
+        let mut timestamp_hns = 0i64;
+        let mut sample = None;
+        if mf_debug {
+            eprintln!("[mf {:.2}] video ReadSample begin", mf_ts());
+        }
+        unsafe {
+            reader.ReadSample(
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                0,
+                None,
+                Some(&mut flags),
+                Some(&mut timestamp_hns),
+                Some(&mut sample),
+            )?;
+        }
+        if mf_debug {
+            eprintln!(
+                "[mf {:.2}] video ReadSample end flags={flags:#x} ts={}ms sample={}",
+                mf_ts(),
+                timestamp_hns / 10_000,
+                sample.is_some()
+            );
+        }
+
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+            return Ok(Some((0, true)));
+        }
+
+        let Some(sample) = sample else {
+            return Ok(None);
+        };
+
+        // Media Foundation's fragmented-MP4 seek (and HTTP start position)
+        // lands on the fragment/keyframe boundary at or before the requested
+        // time, which can be several seconds early (audio fragments are ~10 s,
+        // video ~5 s). Discard the frames before the requested position here,
+        // without colour-converting them, so playback resumes at the target
+        // and doesn't stall later dropping "late" frames.
+        let pos_ms = (timestamp_hns.max(0) as u64) / 10_000;
+        if pos_ms.saturating_add(50) < min_pos_ms && skipped < 6000 {
+            skipped += 1;
+            if mf_debug && skipped <= 3 {
+                eprintln!(
+                    "[mf {:.2}] seek skip pos={pos_ms}ms (target {min_pos_ms}ms)",
+                    mf_ts()
+                );
+            }
+            continue;
+        }
+        if skipped > 0 && mf_debug {
+            eprintln!(
+                "[mf {:.2}] seek landed pos={pos_ms}ms after skipping {skipped} frames",
+                mf_ts()
+            );
+        }
+        break (sample, timestamp_hns);
+    };
+
+    // Ask the decoder's original 2D buffer for its real row pitch: MF's
+    // MF_MT_DEFAULT_STRIDE can be missing or just the visible width even when
+    // the decoder pads rows to a macroblock boundary (854 -> 864), and the
+    // copied contiguous NV12 buffer keeps that padded pitch.
+    let mut pitch_hint: Option<usize> = None;
+    if nv12 {
+        if let Ok(mbuf) = unsafe { sample.GetBufferByIndex(0) } {
+            if let Ok(b2) = mbuf.cast::<IMF2DBuffer2>() {
+                let mut scan = std::ptr::null_mut();
+                let mut pitch = 0i32;
+                let mut start = std::ptr::null_mut();
+                let mut len = 0u32;
+                if unsafe {
+                    b2.Lock2DSize(
+                        MF2DBuffer_LockFlags_Read,
+                        &mut scan,
+                        &mut pitch,
+                        &mut start,
+                        &mut len,
+                    )
+                }
+                .is_ok()
+                {
+                    if mf_debug {
+                        eprintln!(
+                            "[mf] 2dBuf2 pitch={} len={} scan_start_off={}",
+                            pitch,
+                            len,
+                            scan as isize - start as isize
+                        );
+                    }
+                    if pitch != 0 {
+                        pitch_hint = Some(pitch.unsigned_abs() as usize);
+                    }
+                    if let Ok(b1) = mbuf.cast::<IMF2DBuffer>() {
+                        let _ = unsafe { b1.Unlock2D() };
+                    }
+                }
+            } else if let Ok(b1) = mbuf.cast::<IMF2DBuffer>() {
+                let mut scan = std::ptr::null_mut();
+                let mut pitch = 0i32;
+                if unsafe { b1.Lock2D(&mut scan, &mut pitch) }.is_ok() {
+                    let len = unsafe { b1.GetContiguousLength().unwrap_or(0) };
+                    if mf_debug {
+                        eprintln!("[mf] 2dBuf pitch={} contig_len={}", pitch, len);
+                    }
+                    if pitch != 0 {
+                        pitch_hint = Some(pitch.unsigned_abs() as usize);
+                    }
+                    let _ = unsafe { b1.Unlock2D() };
+                }
+            }
+        }
+    }
+
+    let buffer = unsafe { sample.ConvertToContiguousBuffer()? };
+    let mut ptr = std::ptr::null_mut();
+    let mut cur_len = 0u32;
+    unsafe {
+        buffer.Lock(&mut ptr, None, Some(&mut cur_len))?;
+    }
+
+    let copy_result = (|| -> Result<()> {
+        let w = width as usize;
+        let h = (height as usize).max(1);
+        let avail = cur_len as usize;
+        let (stride, chroma_base) = if nv12 {
+            let Some(layout) = nv12_layout(avail, w, h, src_stride, pitch_hint) else {
+                bail!(
+                    "unexpected NV12 video buffer size: got {avail}, expected >= {}",
+                    w * h * 3 / 2
+                );
+            };
+            layout
+        } else {
+            let row = w * 4;
+            if avail < row * h {
+                bail!("unexpected video buffer size: got {avail}, expected >= {}", row * h);
+            }
+            let stride = if src_stride >= row && avail >= src_stride * h {
+                src_stride
+            } else if avail % h == 0 && avail / h >= row {
+                avail / h
+            } else {
+                row
+            };
+            (stride, 0)
+        };
+        let slice = unsafe { std::slice::from_raw_parts(ptr, avail) };
+        if mf_debug {
+            eprintln!(
+                "[mf] buffer avail={} w={} h={} stride={} chroma_base={} (packed {}x{h}x1.5={})",
+                avail,
+                w,
+                h,
+                stride,
+                chroma_base,
+                w,
+                w * h * 3 / 2
+            );
+        }
+        convert_frame_to_bgra(
+            slice,
+            w,
+            h,
+            stride,
+            nv12,
+            chroma_base,
+            color,
+            dst_bgra,
+            dst_w as usize,
+            dst_h as usize,
+        );
+        Ok(())
+    })();
+
+    unsafe {
+        let _ = buffer.Unlock();
+    }
+    copy_result?;
+
+    let pos_ms = (timestamp_hns.max(0) as u64) / 10_000;
+    Ok(Some((pos_ms, false)))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_h264_sps_vui_colour() {
+        // High profile SPS with VUI colour description (BT.709 limited).
+        let seq = [
+            0x00u8, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28, 0xac, 0xd3, 0x01, 0xe0, 0x08,
+            0x9f, 0x97, 0x01, 0x6a, 0x02, 0x02, 0x02, 0x80, 0x00, 0x01, 0xf4, 0x80, 0x00, 0x75,
+            0x30, 0x07, 0x8c, 0x18, 0x9c, 0x00, 0x00, 0x01, 0x68, 0xee, 0xbc, 0xb0,
+        ];
+        let c = parse_h264_sps_color(&seq).expect("sps color");
+        assert_eq!(c.matrix, Some(1));
+        assert_eq!(c.full_range, Some(false));
+    }
+
+    #[test]
+    fn color_from_attrs_prefers_mf_then_bitstream() {
+        let bs = BitstreamColor {
+            matrix: Some(4),
+            full_range: Some(true),
+            primaries: Some(1),
+            transfer: Some(1),
+        };
+        let c = YuvColor::from_attrs(None, None, None, 1080, Some(bs));
+        assert_eq!(c.matrix, YuvMatrix::Bt601);
+        assert!(c.full_range);
+
+        let c = YuvColor::from_attrs(Some(1), Some(2), Some(2), 1080, Some(bs));
+        assert_eq!(c.matrix, YuvMatrix::Bt709);
+        assert!(!c.full_range);
+
+        let c = YuvColor::from_attrs(None, None, None, 1080, None);
+        assert_eq!(c.matrix, YuvMatrix::Bt709);
+        assert!(!c.full_range);
+    }
+}

@@ -1,0 +1,584 @@
+//! Lightweight, privacy-safe logger for Google Photos Desktop Client.
+//!
+//! Logs are written to `<data dir>/logs/app.log` with simple size rotation
+//! (2 MB × 2 files). Every message is passed through [`sanitize`] before it
+//! reaches the file so tokens, cookies, credentials, account identifiers,
+//! personal paths, signed URLs, media keys and similar private data are
+//! masked.
+//!
+//! Level is controlled by `LV_LOG` (`debug`, `info`, `warn`, `error`, `off`);
+//! default is `info`. Only notable lifecycle/API/app errors are logged — there
+//! is no per-frame or per-request noise.
+
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_MESSAGE_CHARS: usize = 4000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Debug = 0,
+    Info = 1,
+    Warn = 2,
+    Error = 3,
+}
+
+impl Level {
+    fn label(self) -> &'static str {
+        match self {
+            Level::Debug => "DEBUG",
+            Level::Info => "INFO",
+            Level::Warn => "WARN",
+            Level::Error => "ERROR",
+        }
+    }
+}
+
+struct Logger {
+    file: Option<File>,
+    path: PathBuf,
+    size: u64,
+    level: Level,
+}
+
+static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
+
+fn parse_level() -> Level {
+    match std::env::var("LV_LOG")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "debug" => Level::Debug,
+        "warn" | "warning" => Level::Warn,
+        "error" => Level::Error,
+        "off" | "none" => Level::Error,
+        _ => Level::Info,
+    }
+}
+
+/// Initialise the logger in `log_dir` (usually `<data dir>/logs`). Safe to call
+/// more than once; later calls are ignored.
+pub fn init(log_dir: &Path) {
+    let log_dir = log_dir.to_path_buf();
+    let level = parse_level();
+    let path = log_dir.join("app.log");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok();
+    let _ = LOGGER.set(Mutex::new(Logger {
+        file,
+        path,
+        size,
+        level,
+    }));
+}
+
+pub fn log_path() -> Option<PathBuf> {
+    LOGGER
+        .get()
+        .and_then(|m| m.lock().ok().map(|l| l.path.clone()))
+}
+
+fn timestamp_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+pub fn log(level: Level, component: &str, message: &str) {
+    let Some(lock) = LOGGER.get() else {
+        return;
+    };
+    let Ok(mut logger) = lock.lock() else {
+        return;
+    };
+    if level < logger.level {
+        return;
+    }
+    let component = sanitize(component);
+    let mut clean = sanitize(message);
+    if clean.chars().count() > MAX_MESSAGE_CHARS {
+        clean = clean.chars().take(MAX_MESSAGE_CHARS).collect::<String>() + "…";
+    }
+    let line = format!("{} [{}] [{}] {}\n", timestamp_ms(), level.label(), component, clean);
+    if logger.size >= MAX_LOG_BYTES {
+        rotate(&mut logger);
+    }
+    if let Some(file) = logger.file.as_mut() {
+        if file.write_all(line.as_bytes()).is_ok() {
+            logger.size = logger.size.saturating_add(line.len() as u64);
+        }
+    }
+}
+
+fn rotate(logger: &mut Logger) {
+    let backup = logger.path.with_extension("log.1");
+    let _ = std::fs::remove_file(&backup);
+    let _ = std::fs::rename(&logger.path, &backup);
+    logger.file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&logger.path)
+        .ok();
+    logger.size = 0;
+}
+
+pub fn debug(component: &str, message: &str) {
+    log(Level::Debug, component, message);
+}
+
+pub fn info(component: &str, message: &str) {
+    log(Level::Info, component, message);
+}
+
+pub fn warn(component: &str, message: &str) {
+    log(Level::Warn, component, message);
+}
+
+pub fn error(component: &str, message: &str) {
+    log(Level::Error, component, message);
+}
+
+// ---------------------------------------------------------------------------
+// Redaction
+// ---------------------------------------------------------------------------
+
+const SENSITIVE_KEYS: &[&str] = &[
+    "token",
+    "access_token",
+    "refresh_token",
+    "oauth_token",
+    "oauth2_token",
+    "id_token",
+    "auth",
+    "auth_data",
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "client_secret",
+    "cookie",
+    "cookies",
+    "androidid",
+    "android_id",
+    "deviceid",
+    "device_id",
+    "email",
+    "account",
+    "sig",
+    "lsig",
+    "signature",
+    "key",
+    "api_key",
+    "apikey",
+    "session",
+    "sessionid",
+    "bearer",
+    "credential",
+    "credentials",
+];
+
+fn is_sensitive_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    SENSITIVE_KEYS.contains(&lower.as_str()) || lower.ends_with("_token") || lower.ends_with("_key")
+}
+
+fn is_url_char(c: char) -> bool {
+    !c.is_whitespace() && !matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',')
+}
+
+fn host_of(url: &str) -> String {
+    let after_scheme = url
+        .find("://")
+        .map(|i| &url[i + 3..])
+        .unwrap_or(url);
+    let host = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@')
+        .next()
+        .unwrap_or("");
+    host.to_string()
+}
+
+/// Mask every online URL to `scheme://host/<redacted>` so signed query
+/// parameters, file paths, tokens, IPs, media IDs and expiry values are never
+/// written to logs.
+fn mask_urls(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    loop {
+        let next = ["https://", "http://"]
+            .iter()
+            .filter_map(|s| rest.find(s).map(|i| (i, s.len())))
+            .min_by_key(|(i, _)| *i);
+        let Some((start, scheme_len)) = next else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        let end = after
+            .char_indices()
+            .find(|(i, c)| *i >= scheme_len - 3 && !is_url_char(*c))
+            .map(|(i, _)| i)
+            .unwrap_or(after.len());
+        // Include a trailing '/' or punctuation that belongs to the URL only
+        // up to characters valid for URLs.
+        let mut end = end;
+        while end > scheme_len && matches!(after.as_bytes()[end - 1], b'.' | b';' | b':') {
+            end -= 1;
+        }
+        let url = &after[..end];
+        let scheme = if url.starts_with("https://") { "https" } else { "http" };
+        let host = host_of(url);
+        if host.is_empty() {
+            out.push_str(&format!("{scheme}://<redacted-url>"));
+        } else {
+            out.push_str(&format!("{scheme}://{host}/<redacted>"));
+        }
+        let mut next_rest = &after[end..];
+        // Idempotence: the placeholder from an earlier sanitize pass follows
+        // `https://host/<redacted>` and must not be duplicated.
+        if let Some(stripped) = next_rest.strip_prefix("<redacted>") {
+            next_rest = stripped;
+        }
+        rest = next_rest;
+    }
+    out
+}
+
+/// Mask `Bearer <token>` values (including inside Authorization headers).
+fn mask_bearer_tokens(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_ascii_alphabetic() {
+            let start = i;
+            while i < chars.len() && chars[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if word.eq_ignore_ascii_case("bearer") {
+                out.push_str(&word);
+                let ws_start = i;
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i += 1;
+                }
+                out.push_str(&chars[ws_start..i].iter().collect::<String>());
+                let val_start = i;
+                while i < chars.len()
+                    && !chars[i].is_whitespace()
+                    && !matches!(chars[i], '"' | '\'' | ',' | ';' | ')' | ']' | '}')
+                {
+                    i += 1;
+                }
+                if i > val_start {
+                    out.push_str("***");
+                }
+                continue;
+            }
+            out.push_str(&word);
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Mask `key=value` / `key: value` pairs for sensitive keys, plus Bearer
+/// tokens and `oauth2_…` values.
+fn mask_key_values(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        // Word characters forming a potential key.
+        let start = i;
+        while i < chars.len() && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '-' | '.')) {
+            i += 1;
+        }
+        if i > start {
+            let key: String = chars[start..i].iter().collect();
+            let lower = key.to_ascii_lowercase();
+            if lower == "bearer" {
+                out.push_str(&key);
+                let mut j = i;
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < chars.len() {
+                    let mut k = j;
+                    while k < chars.len() && !chars[k].is_whitespace() && !matches!(chars[k], '"' | '\'' | ',' | ';') {
+                        k += 1;
+                    }
+                    if k > j {
+                        out.push_str(&chars[i..j].iter().collect::<String>());
+                        out.push_str("***");
+                        i = k;
+                        continue;
+                    }
+                }
+                continue;
+            }
+            // Look ahead for '=' or ':' with optional whitespace.
+            let mut j = i;
+            while j < chars.len() && chars[j] == ' ' {
+                j += 1;
+            }
+            let sep = if j < chars.len() && (chars[j] == '=' || chars[j] == ':') {
+                Some(chars[j])
+            } else {
+                None
+            };
+            if let Some(sep) = sep {
+                if is_sensitive_key(&key) {
+                    out.push_str(&key);
+                    // Preserve whitespace before separator, then separator.
+                    out.push_str(&chars[i..=j].iter().collect::<String>());
+                    let mut k = j + 1;
+                    while k < chars.len() && chars[k].is_whitespace() {
+                        out.push_str(&chars[k].to_string());
+                        k += 1;
+                    }
+                    let quote = if k < chars.len() && matches!(chars[k], '"' | '\'') {
+                        let q = chars[k];
+                        out.push(q);
+                        k += 1;
+                        Some(q)
+                    } else {
+                        None
+                    };
+                    let val_start = k;
+                    while k < chars.len() {
+                        let c = chars[k];
+                        if let Some(q) = quote {
+                            if c == q {
+                                break;
+                            }
+                        } else if c.is_whitespace()
+                            || matches!(c, ',' | ';' | ')' | ']' | '}' | '&' | '"' | '\'')
+                        {
+                            break;
+                        }
+                        k += 1;
+                    }
+                    if k > val_start {
+                        out.push_str("***");
+                    }
+                    if let Some(q) = quote {
+                        if k < chars.len() && chars[k] == q {
+                            out.push(q);
+                        }
+                    }
+                    i = k;
+                    continue;
+                }
+                let _ = sep;
+            }
+            out.push_str(&key);
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Mask e-mail addresses (`local@domain.tld`).
+fn mask_emails(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_ascii_alphanumeric() || matches!(chars[i], '.' | '_' | '%' | '+' | '-') {
+            let start = i;
+            let mut at = None;
+            let mut j = i;
+            while j < chars.len()
+                && (chars[j].is_ascii_alphanumeric()
+                    || matches!(chars[j], '.' | '_' | '%' | '+' | '-' | '@'))
+            {
+                if chars[j] == '@' {
+                    if at.is_some() {
+                        break;
+                    }
+                    at = Some(j);
+                }
+                j += 1;
+            }
+            if let Some(at_pos) = at {
+                let domain = &chars[at_pos + 1..j];
+                if !domain.is_empty()
+                    && domain.contains(&'.')
+                    && domain
+                        .iter()
+                        .all(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+                {
+                    out.push_str("<redacted-email>");
+                    i = j;
+                    continue;
+                }
+            }
+            out.push_str(&chars[start..j].iter().collect::<String>());
+            i = j;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Mask absolute filesystem paths (which often contain the user's name) and
+/// replace them with a short placeholder. Only the path token is replaced;
+/// surrounding error text stays readable.
+fn mask_paths(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let is_drive_path = (i == 0 || !chars[i - 1].is_ascii_alphanumeric())
+            && i + 2 < chars.len()
+            && chars[i].is_ascii_alphabetic()
+            && chars[i + 1] == ':'
+            && (chars[i + 2] == '\\' || chars[i + 2] == '/');
+        let is_unc = i + 1 < chars.len() && chars[i] == '\\' && chars[i + 1] == '\\';
+        let is_unix_path = chars[i] == '/'
+            && i + 1 < chars.len()
+            && !chars[i + 1].is_whitespace()
+            && !matches!(chars[i + 1], '>' | ')')
+            && !input[i..].starts_with("//") // not after "scheme:"
+            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric());
+        if is_drive_path || is_unc || is_unix_path {
+            // Do not treat URL slashes (already masked) or ratios like 1/2 as paths.
+            let prev = if i == 0 { None } else { Some(chars[i - 1]) };
+            if matches!(prev, Some(':') | Some('/')) {
+                out.push(chars[i]);
+                i += 1;
+                continue;
+            }
+            let start = i;
+            let mut j = i;
+            while j < chars.len() {
+                let c = chars[j];
+                if c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}' | '>') {
+                    break;
+                }
+                j += 1;
+            }
+            let token: String = chars[start..j].iter().collect();
+            // Require at least one path separator beyond the prefix.
+            let looks_like_path = is_drive_path || is_unc || token[1..].contains('/');
+            if looks_like_path && token.len() > 3 {
+                out.push_str("<redacted-path>");
+            } else {
+                out.push_str(&token);
+            }
+            i = j;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Mask opaque token-like words: long random strings (media keys, bearer
+/// tokens, base64/hex outputs) and explicit `oauth2_...` values.
+fn mask_long_tokens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for part in input.split_inclusive(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '[' | ']' | '{' | '}' | '"' | '\'')) {
+        let trimmed = part.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '[' | ']' | '{' | '}' | '"' | '\''));
+        let suffix = &part[trimmed.len()..];
+        let token = trimmed;
+        let looks_oauth = token.starts_with("oauth2_") || token.starts_with("oauth2/");
+        let core_len = token.len();
+        let token_chars_ok = token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-'));
+        let has_digit = token.chars().any(|c| c.is_ascii_digit());
+        let has_alpha = token.chars().any(|c| c.is_ascii_alphabetic());
+        let has_mixed_case = token.chars().any(|c| c.is_ascii_lowercase())
+            && token.chars().any(|c| c.is_ascii_uppercase());
+        let opaque = looks_oauth
+            || (token_chars_ok
+                && core_len >= 20
+                && has_digit
+                && (has_alpha && (has_mixed_case || core_len >= 32)));
+        if opaque {
+            out.push_str("<redacted-token>");
+        } else {
+            out.push_str(token);
+        }
+        out.push_str(suffix);
+    }
+    out
+}
+
+/// Sanitize free-form text for logging: mask URLs, credentials/key-value
+/// secrets, Bearer tokens, e-mail addresses, absolute paths, and long opaque
+/// tokens. Idempotent.
+pub fn sanitize(input: &str) -> String {
+    let s = mask_urls(input);
+    let s = mask_bearer_tokens(&s);
+    let s = mask_key_values(&s);
+    let s = mask_emails(&s);
+    let s = mask_paths(&s);
+    mask_long_tokens(&s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_credentials_tokens_urls_emails_and_paths() {
+        let raw = "POST failed for Email=alice@example.com&Token=aas_et/SUPERSECRET123 \
+                   Authorization: Bearer ya29.a0AfH6SMBsecretvalue123 \
+                   url=https://rr2---sn.googlevideo.com/videoplayback?sig=ABCDEF123456&expire=1999999999&id=abc \
+                   oauth2_4/0AeanS-secret-token-value \
+                   file=C:\\Users\\alice\\Videos\\private.mp4 \
+                   unix=/home/alice/Pictures/holiday.jpg \
+                   media_key=AF1QipPAXhS8iAB_pSAxKsTQNWG4DbKzH-QUEkC-4DmB";
+        let clean = sanitize(raw);
+        for secret in [
+            "alice@example.com",
+            "SUPERSECRET123",
+            "ya29.a0AfH6SMBsecretvalue123",
+            "ABCDEF123456",
+            "1999999999",
+            "oauth2_4/0AeanS-secret-token-value",
+            "C:\\Users\\alice\\Videos\\private.mp4",
+            "/home/alice/Pictures/holiday.jpg",
+            "AF1QipPAXhS8iAB_pSAxKsTQNWG4DbKzH-QUEkC-4DmB",
+            "googlevideo.com/videoplayback",
+        ] {
+            assert!(!clean.contains(secret), "secret leaked: {secret}\n{clean}");
+        }
+        assert!(clean.contains("<redacted-token>"));
+        assert!(clean.contains("<redacted-path>"));
+        assert!(clean.contains("https://rr2---sn.googlevideo.com/<redacted>"));
+        assert!(clean.contains("Authorization: Bearer ***"));
+        // Standalone email outside key=value form is masked too.
+        assert_eq!(sanitize("contact bob@example.org"), "contact <redacted-email>");
+        // Idempotent and safe for plain text.
+        assert_eq!(sanitize(&clean), clean);
+        assert_eq!(sanitize("playback failed: decoder error"), "playback failed: decoder error");
+        assert_eq!(sanitize("version 0.1.0 (build 12)"), "version 0.1.0 (build 12)");
+    }
+}

@@ -1,0 +1,189 @@
+# Google Photos Desktop Client
+
+A lightweight desktop client for browsing local media folders and a Google Photos library in one place. Built in Rust with a native GPU-accelerated UI ([GPUI](https://gpui.rs)), a local SQLite index, and native media playback.
+
+> Google Photos Desktop Client is an independent project and is not affiliated with or endorsed by Google. Google Photos is a trademark of Google LLC.
+
+## Features
+
+### Library
+- Index and browse local folders of photos and videos (`.jpg`, `.png`, `.webp`, `.gif`, `.heic`, `.mp4`, `.mkv`, `.ts`, `.webm`, `.mov`, and more).
+- Connect one or more Google Photos accounts and browse the full library with pagination.
+- Browse Google Photos albums, including a collapsible, scrollable album list.
+- View modes: Justified grid (Extra Large / Large / Medium / Small), Tiles, List, Details (sortable columns), and Content view.
+- Search across filenames, captions, place names, tags, and categories.
+- Sort by date, name, size, duration, or resolution.
+- Filter by media kind, favorites, archived, shared items, place, caption, tags, and categories.
+
+### Media actions
+- Favorite, archive, edit caption, move to trash / restore, and permanently delete Google Photos items.
+- Save a single item or multiple selected items into a configurable downloads folder.
+- Local folders are reconciled on rescan; unavailable folders (for example a disconnected drive) are skipped instead of being removed from the index.
+
+### Viewer
+- Native image viewer with zoom and pan.
+- Video playback (Windows built-in Media Foundation backend):
+  - Correct colour conversion (BT.601 / BT.709 / BT.2020, limited and full range) from stream metadata.
+  - WASAPI audio output with audio-clock-driven A/V sync.
+  - Seek bar with click and drag seeking, keyboard shortcuts, volume/mute, fullscreen.
+  - External subtitles (SRT / VTT) and sidecar subtitle auto-loading.
+- Google Photos video streaming:
+  - On-demand DASH streaming through a local loopback proxy, with automatic or manual resolution selection.
+  - **Original** quality option: downloads the full-resolution original in the background while the DASH stream keeps playing, then switches to the original (including progressive playback for faststart MP4 files and VLC hand-off for unsupported containers).
+  - Seamless quality switching without losing playback position.
+- VLC hand-off for containers Media Foundation cannot decode.
+
+### Tags, categories, and automatic metadata
+- Custom tags (multi-tag) and categories (presets or custom text) for local and Google Photos items, stored in the local SQLite database.
+- Automatic tags:
+  - Resolution bucket (`8K`, `4K`, `1440p`, `1080p`, `720p`, `480p`, `360p`, `240p`, `SD`).
+  - Repeating filename words shared across enough library items (generic words and file noise are ignored).
+- Quick tag editing from the viewer top bar (`✎ Tags`) or the `T` shortcut.
+
+### Interface and personalisation
+- Minimal default theme (flat opaque surfaces, single accent, no background effects).
+- Additional themes: Midnight, macOS/iOS, Nord, with light and dark modes.
+- Optional library wall background image: Bing Daily Photo (cached locally) or any custom image URL (max 16 MB, fetched on demand).
+- Collapsible and scrollable sidebar sections for categories, tags, and albums.
+
+## Credits and acknowledgements
+- **[gotohp](https://github.com/xob0t/gotohp)** by xob0t — thank you! gotohp's Google Photos API, authentication, and video streaming references helped make reliable Google Photos video rendering and streaming possible in this project.
+- Also thanks to the open-source libraries that power this client: Rust, GPUI, rusqlite, image, reqwest, ureq, chrono, and the Windows crate.
+
+## Ways to run
+
+### 1. Portable
+- Download the portable archive for your OS/architecture and extract it anywhere.
+- Include a `portable.txt` file next to the executable (the release archives already include one). The app stores its data in `<exe folder>/data` instead of the system app-data folder.
+- `--portable` forces the same behaviour from the command line or a shortcut.
+- No installer, registry entries, or system-wide files are required.
+
+### 2. Setup / installer
+- **Windows**: the Inno Setup installer (`google-photos-desktop-client-<version>-windows-<arch>-setup.exe`) installs to `Program Files\Google Photos Desktop Client`, adds Start Menu / optional desktop shortcuts, and offers an option to add the install folder to `PATH`.
+- **Linux**: `.deb` and `.rpm` packages install the app to `/usr/lib/google-photos-desktop-client/` with launcher links in `/usr/bin/` (`gphotos-desktop`, `google-photos-desktop-client`) and a desktop entry.
+- **macOS**: the `.dmg` contains `Google Photos Desktop Client.app`; drag it into `Applications`.
+
+### 3. Command line
+The same executable provides a CLI when a command is supplied (no window opens):
+
+```text
+gphotos-desktop [GLOBAL OPTIONS] [COMMAND] [OPTIONS]
+
+Global options:
+  --data-dir <PATH>   Use a custom data folder
+  --portable          Store data in <exe folder>/data
+  -h, --help          Show help
+  -V, --version       Show version
+
+Commands:
+  gui                                   Open the graphical app (default)
+  list [--local|--cloud|--all] [--videos|--photos] [--limit N] [--json]
+  search <QUERY> [--local|--cloud|--all] [--limit N] [--json]
+  albums [--json]
+  download <MEDIA_KEY> [DEST_DIR] [--json]
+  version | help
+```
+
+On Windows the executable is `GooglePhotosDesktopClient.exe`; on Linux packages `gphotos-desktop` and `google-photos-desktop-client` are launcher links to the same binary.
+
+Examples:
+```bash
+gphotos-desktop list --local --limit 20
+gphotos-desktop list --cloud --videos --json > videos.json
+gphotos-desktop search "vacation" --all
+gphotos-desktop albums --json
+gphotos-desktop download <MEDIA_KEY> "D:\Backups"
+gphotos-desktop --portable
+```
+
+### 4. Architectures and operating systems
+| OS | Architectures | Packages |
+|---|---|---|
+| Windows | x64, ARM64 | portable ZIP, Inno Setup installer (x64) |
+| macOS | Intel (x64), Apple Silicon (arm64) | `.app` ZIP, `.dmg` |
+| Linux | x64, arm64 | portable `.tar.gz`, `.deb`, `.rpm` |
+
+**Platform notes**
+- The built-in Media Foundation video helper (`lv-video`) is currently Windows-only. On macOS/Linux the library, image viewer, tags, categories, CLI, and Google Photos integration build and run; video playback uses the installed VLC / system default app for hand-off where available.
+- Linux builds require the X11 development libraries installed in the release workflow (or the equivalent packages for your distribution).
+
+## CI and GitHub releases
+- **`.github/workflows/build.yml` — Build Windows executable:** runs the workspace tests and builds the Windows x64 portable ZIP + Inno Setup installer on pushes to `main`, pull requests, and manual dispatch. The executable, helper, ZIP, and installer are uploaded as workflow artifacts. To attach the Windows ZIP and installer to a GitHub Release, run this workflow manually with `publish_tag` set to the release tag (for example `v0.1.0`) — useful when only the Windows build is wanted.
+- **`.github/workflows/release.yml` — Release builds:** builds Windows (x64/ARM64), macOS (Intel/Apple Silicon), and Linux (x64/arm64) packages. A GitHub Release is created/updated automatically when a tag starting with `v` is pushed (for example `v0.1.0`), or manually via **Actions → Release builds → Run workflow** with `publish_tag` set to the release tag. Artifacts are attached to the release; without `publish_tag` a manual run only builds downloadable workflow artifacts.
+- Optional signing secrets (`WINDOWS_CERT_PFX_*`, `MACOS_*`, `APPLE_*`) are passed to the packaging scripts when configured; otherwise builds are unsigned. See [SIGNING.md](SIGNING.md).
+- Binaries are never committed to the repository; `/target`, `/dist`, executables, installers, archives, logs, and databases are ignored.
+
+## Build from source
+Requirements: stable Rust toolchain (edition 2024). On Windows, MSVC build tools are required.
+
+```bash
+# Windows
+cargo build --release -p lv-app -p lv-video
+
+# Tests
+cargo test --workspace --release
+```
+
+Outputs:
+- `GooglePhotosDesktopClient` (`GooglePhotosDesktopClient.exe` on Windows) — main application with GUI and CLI.
+- `lv-video` (`lv-video.exe` on Windows) — Media Foundation playback helper; keep it in the same folder as the main executable.
+
+### Packaging locally
+```powershell
+# Windows portable ZIP (+ installer when Inno Setup 6.3+ is installed)
+./scripts/package-windows.ps1 -Arch x64 -Installer
+./scripts/package-windows.ps1 -Arch arm64
+```
+```bash
+# Linux (tar.gz always; .deb/.rpm when nfpm is installed)
+bash scripts/package-linux.sh x64
+bash scripts/package-linux.sh arm64
+
+# macOS (.app zip and .dmg)
+bash scripts/package-macos.sh x64
+bash scripts/package-macos.sh arm64
+```
+Packaging outputs go to `dist/`.
+
+## Project layout
+| Crate | Purpose |
+|---|---|
+| `crates/lv-app` | GPUI desktop application, CLI, viewer, themes, settings UI |
+| `crates/lv-core` | Settings, SQLite library index, media scanning, layout engine |
+| `crates/lv-google` | Google Photos API clients, DASH manifest parsing, stream proxy, growing-file server |
+| `crates/lv-platform` | Platform integration: Windows WASAPI/shared memory/shell helpers and macOS/Linux fallbacks |
+| `crates/lv-video` | Media Foundation video decoder and frame converter (Windows) |
+
+## Code signing (release builds)
+Unsigned Windows installers trigger SmartScreen warnings, and macOS requires Developer ID signing + notarization. See [SIGNING.md](SIGNING.md) for the full guide and current options (Microsoft Store MSIX, Azure Artifact Signing, SignPath Foundation, OV/EV certificates, Apple Developer ID + notarytool, Linux package signing). The build scripts already support optional signing via CI secrets; without them artifacts are unsigned and clearly reported as such. Note: gotohp's public build workflow also produces unsigned binaries, so `gotohp` does not remove the need for signing.
+
+## Logging and privacy
+- Application and API errors are written to `<data dir>/logs/app.log` with size-based rotation (2 MB, one backup `app.log.1`). Set `LV_LOG=debug|info|warn|error` to change verbosity.
+- **Every log message is sanitized before writing**: OAuth tokens, bearer tokens, cookies, `Token=`/`Email=`/`androidId=` values, signed URLs and query parameters, e-mail addresses, absolute paths, media keys and other long opaque tokens are replaced with placeholders such as `<redacted-token>`, `<redacted-path>`, `<redacted-email>`, or `***`.
+- Logs never contain raw credentials, account secrets, signed stream URLs, local file paths, or personal identifiers.
+- Log files are covered by `.gitignore` (`*.log`) and are never committed.
+
+## Data and privacy
+- Settings, the library index, tags/categories, background image cache, and credentials are stored only in the local app data folder:
+  - Windows: `%LOCALAPPDATA%\localview`
+  - macOS: `~/Library/Application Support/GooglePhotosDesktopClient`
+  - Linux: `$XDG_DATA_HOME/google-photos-desktop-client` (or `~/.local/share/google-photos-desktop-client`)
+  - Portable: `<exe folder>/data`
+- No credentials, cookies, personal paths, or account data are bundled with the source code.
+- Temporary streaming and original-download files are deleted when playback ends or the app closes; stale files from crashed instances are removed on next startup.
+- Temporary files and downloads folders can be changed in **Settings → Storage**.
+
+## Using Google Photos
+1. Open **Settings → Accounts** and add an account.
+2. Complete the embedded Google sign-in flow and paste the `oauth_token` value when prompted.
+3. Credentials are stored only in the local settings file.
+
+## Contributing and security
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request. Bug report/feature request forms and a pull request template are included under `.github/`.
+- Only the repository owner (configured in `.github/CODEOWNERS`) merges or closes pull requests; branch protection setup is documented in `CONTRIBUTING.md` and automated by `scripts/setup-github-protection.ps1`.
+- Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+Google Photos Desktop Client is released under the **MIT + NO CLAUDE License (MITNC-1.0)** — MIT-style permissive terms for everyone except Anthropic, PBC, its affiliates, and Claude-related crawlers/training/evaluation pipelines. See [LICENSE](LICENSE) for the full text (license text from [the-shop/mitnc](https://github.com/the-shop/mitnc)).
+
+This is a source-available license derived from MIT; it is not OSI-approved open source because it excludes a specific party.

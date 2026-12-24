@@ -1,0 +1,545 @@
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+/// One connected Google account.
+///
+/// `auth_data` is the full credential string expected by the mobile client
+/// (`Email=...\nandroidId=...\nToken=...`) or the marker `cookies:<path>` for
+/// the legacy browser-cookie client. It is a secret: never display or log it.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct GoogleAccount {
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub auth_data: String,
+}
+
+impl GoogleAccount {
+    pub fn new(email: impl Into<String>, auth_data: impl Into<String>) -> Self {
+        Self {
+            email: email.into(),
+            auth_data: auth_data.into(),
+        }
+    }
+}
+
+/// Extract the account email from a mobile credential / auth response blob.
+/// Looks for `Email=...` / `email=...` lines (also `&`-separated).
+pub fn email_from_auth_data(auth_data: &str) -> Option<String> {
+    for part in auth_data.split(['\n', '\r', '&']) {
+        let trimmed = part.trim();
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("email") {
+            let value = value.trim();
+            if value.contains('@')
+                && value.len() <= 254
+                && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    #[serde(default)]
+    pub folders: Vec<PathBuf>,
+
+    // Google Photos — web API (cookie-based), legacy single-account fields.
+    // Migrated into `google_accounts` on load and then cleared.
+    #[serde(default)]
+    pub google_cookies_path: String,
+
+    // Google Photos — mobile API credential, legacy single-account field.
+    // Migrated into `google_accounts` on load and then cleared.
+    #[serde(default)]
+    pub google_auth_data: String,
+
+    /// Connected Google accounts (multi-account).
+    #[serde(default)]
+    pub google_accounts: Vec<GoogleAccount>,
+
+    /// Email of the currently active Google account (empty if none).
+    #[serde(default)]
+    pub active_google_account: String,
+
+    /// Library view mode key (xl / large / medium / small / list / details /
+    /// tiles / content). Empty defaults to "medium".
+    #[serde(default)]
+    pub view_mode: String,
+
+    /// Appearance mode: "system" (follow OS, default), "light" or "dark".
+    #[serde(default)]
+    pub theme_mode: String,
+
+    /// Colour theme family: "midnight" (default), "liquid_glass", "macos", "nord".
+    #[serde(default)]
+    pub theme_name: String,
+
+    /// Preferred video quality: "auto" (default), "original" (full-resolution
+    /// download) or a streaming height such as "1080", "720", "480", "360",
+    /// "240".
+    #[serde(default)]
+    pub video_quality: String,
+
+    /// Optional custom folder for temporary files (streaming buffers and
+    /// original downloads). Empty = the system temp directory.
+    #[serde(default)]
+    pub temp_dir: String,
+
+    /// Optional custom folder for "Save to Downloads". Empty = the OS
+    /// Downloads folder.
+    #[serde(default)]
+    pub downloads_dir: String,
+
+    /// Wall background image source: empty = solid theme background,
+    /// "bing-daily" = Bing's daily photo, or an http(s) image URL. The
+    /// downloaded image is cached in the app data folder.
+    #[serde(default = "default_background_source")]
+    pub background_url: String,
+
+    /// Preserve unknown settings written by other versions/tools
+    /// (e.g. `gotohp_path`, `delete_after_upload`).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+fn default_background_source() -> String {
+    "bing-daily".to_string()
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            folders: Vec::new(),
+            google_cookies_path: String::new(),
+            google_auth_data: String::new(),
+            google_accounts: Vec::new(),
+            active_google_account: String::new(),
+            view_mode: String::new(),
+            theme_mode: String::new(),
+            theme_name: String::new(),
+            video_quality: String::new(),
+            temp_dir: String::new(),
+            downloads_dir: String::new(),
+            background_url: default_background_source(),
+            extra: Map::new(),
+        }
+    }
+}
+
+impl AppSettings {
+    /// Force the app data folder for this process (used by `--data-dir` and
+    /// `--portable`). Can only be set once, before any settings are loaded.
+    pub fn set_data_dir_override(dir: PathBuf) {
+        let _ = DATA_DIR_OVERRIDE.set(dir);
+    }
+
+    /// Resolve the folder that stores settings, the library database, tags,
+    /// and caches.
+    ///
+    /// Priority:
+    /// 1. `--data-dir` / `--portable` override set by the binary
+    /// 2. `LV_DATA_DIR` environment variable
+    /// 3. Portable mode: `<exe folder>/portable.txt` (or `portable`) exists →
+    ///    `<exe folder>/data`
+    /// 4. OS default app-data folder
+    pub fn default_data_dir() -> PathBuf {
+        if let Some(dir) = DATA_DIR_OVERRIDE.get() {
+            return dir.clone();
+        }
+        if let Some(dir) = std::env::var_os("LV_DATA_DIR") {
+            let path = PathBuf::from(dir);
+            if !path.as_os_str().is_empty() {
+                return path;
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                if dir.join("portable.txt").is_file() || dir.join("portable").is_file() {
+                    return dir.join("data");
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(app_data) = std::env::var_os("LOCALAPPDATA") {
+                // Kept as "localview" for backwards compatibility with
+                // existing installations.
+                return PathBuf::from(app_data).join("localview");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(home) = std::env::var_os("HOME") {
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("GooglePhotosDesktopClient");
+            }
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+                let xdg = PathBuf::from(xdg);
+                if !xdg.as_os_str().is_empty() {
+                    return xdg.join("google-photos-desktop-client");
+                }
+            }
+            if let Some(home) = std::env::var_os("HOME") {
+                return PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("google-photos-desktop-client");
+            }
+        }
+        if let Some(app_data) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(app_data).join("localview");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".local").join("share").join("localview");
+        }
+        PathBuf::from(".localview")
+    }
+
+    pub fn settings_path(data_dir: &Path) -> PathBuf {
+        data_dir.join("settings.json")
+    }
+
+    pub fn db_path(data_dir: &Path) -> PathBuf {
+        data_dir.join("library.sqlite")
+    }
+
+    pub fn load(data_dir: &Path) -> Self {
+        let path = Self::settings_path(data_dir);
+        let Ok(bytes) = std::fs::read(&path) else {
+            return Self::default();
+        };
+        let mut settings: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        settings.migrate();
+        settings
+    }
+
+    /// Migrate legacy single-account fields into `google_accounts`.
+    pub fn migrate(&mut self) {
+        let legacy_auth = self.google_auth_data.trim().to_string();
+        if !legacy_auth.is_empty() {
+            if !self.google_accounts.iter().any(|a| a.auth_data == legacy_auth) {
+                let email =
+                    email_from_auth_data(&legacy_auth).unwrap_or_else(|| "Google Photos".to_string());
+                if !self
+                    .google_accounts
+                    .iter()
+                    .any(|a| a.email.eq_ignore_ascii_case(&email))
+                {
+                    self.google_accounts
+                        .push(GoogleAccount::new(email, legacy_auth));
+                }
+            }
+            self.google_auth_data.clear();
+        }
+
+        let cookies = self.google_cookies_path.trim().to_string();
+        if !cookies.is_empty() {
+            let marker = format!("cookies:{cookies}");
+            if !self.google_accounts.iter().any(|a| a.auth_data == marker) {
+                let email = "Browser cookies".to_string();
+                if let Some(existing) = self
+                    .google_accounts
+                    .iter_mut()
+                    .find(|a| a.email.eq_ignore_ascii_case(&email))
+                {
+                    existing.auth_data = marker;
+                } else {
+                    self.google_accounts.push(GoogleAccount::new(email, marker));
+                }
+            }
+            self.google_cookies_path.clear();
+        }
+
+        if self.google_accounts.is_empty() {
+            self.active_google_account.clear();
+        } else if !self
+            .google_accounts
+            .iter()
+            .any(|a| a.email.eq_ignore_ascii_case(&self.active_google_account))
+        {
+            self.active_google_account = self.google_accounts[0].email.clone();
+        }
+    }
+
+    pub fn save(&self, data_dir: &Path) -> Result<()> {
+        std::fs::create_dir_all(data_dir)
+            .with_context(|| format!("failed to create {}", data_dir.display()))?;
+        let path = Self::settings_path(data_dir);
+        let json = serde_json::to_string_pretty(self)?;
+        std::fs::write(&path, json)
+            .with_context(|| format!("failed to write {}", path.display()))?;
+        Ok(())
+    }
+
+    pub fn add_folder(&mut self, folder: PathBuf) -> bool {
+        if self.folders.iter().any(|f| f == &folder) {
+            return false;
+        }
+        self.folders.push(folder);
+        true
+    }
+
+    /// Add a Google account or update the credential of an existing one
+    /// (matched case-insensitively by email).
+    pub fn add_google_account(&mut self, email: &str, auth_data: &str) {
+        let email = email.trim();
+        let auth_data = auth_data.trim();
+        if let Some(existing) = self
+            .google_accounts
+            .iter_mut()
+            .find(|a| a.email.eq_ignore_ascii_case(email))
+        {
+            existing.auth_data = auth_data.to_string();
+        } else {
+            self.google_accounts
+                .push(GoogleAccount::new(email, auth_data));
+        }
+    }
+
+    /// Remove the account with the given email, returning true if it existed.
+    pub fn remove_google_account(&mut self, email: &str) -> bool {
+        let before = self.google_accounts.len();
+        self.google_accounts
+            .retain(|a| !a.email.eq_ignore_ascii_case(email));
+        let removed = self.google_accounts.len() != before;
+        if removed {
+            if let Some(first) = self.google_accounts.first() {
+                if self.active_google_account.eq_ignore_ascii_case(email) {
+                    self.active_google_account = first.email.clone();
+                }
+            } else {
+                self.active_google_account.clear();
+            }
+        }
+        removed
+    }
+
+    /// Mark an account as active. Returns false if no such account exists.
+    pub fn set_active_google_account(&mut self, email: &str) -> bool {
+        if let Some(acc) = self
+            .google_accounts
+            .iter()
+            .find(|a| a.email.eq_ignore_ascii_case(email))
+        {
+            self.active_google_account = acc.email.clone();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn active_account(&self) -> Option<&GoogleAccount> {
+        self.google_accounts
+            .iter()
+            .find(|a| a.email.eq_ignore_ascii_case(&self.active_google_account))
+            .or_else(|| self.google_accounts.first())
+    }
+
+    pub fn account(&self, email: &str) -> Option<&GoogleAccount> {
+        self.google_accounts
+            .iter()
+            .find(|a| a.email.eq_ignore_ascii_case(email))
+    }
+
+    pub fn has_google_cookies(&self) -> bool {
+        !self.google_cookies_path.trim().is_empty()
+            || self
+                .google_accounts
+                .iter()
+                .any(|a| a.auth_data.starts_with("cookies:"))
+    }
+
+    pub fn has_google_auth_data(&self) -> bool {
+        !self.google_auth_data.trim().is_empty() || !self.google_accounts.is_empty()
+    }
+
+    pub fn has_any_google_source(&self) -> bool {
+        self.has_google_cookies() || self.has_google_auth_data()
+    }
+
+    /// Effective temporary-files folder: the configured custom folder, or the
+    /// system temp directory when unset.
+    pub fn resolved_temp_dir(&self) -> PathBuf {
+        let configured = self.temp_dir.trim();
+        if configured.is_empty() {
+            std::env::temp_dir()
+        } else {
+            PathBuf::from(configured)
+        }
+    }
+
+    /// Default OS Downloads folder (fallback: temp directory).
+    pub fn default_downloads_dir() -> PathBuf {
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            let dir = PathBuf::from(profile).join("Downloads");
+            if dir.is_dir() {
+                return dir;
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let dir = PathBuf::from(home).join("Downloads");
+            if dir.is_dir() {
+                return dir;
+            }
+        }
+        std::env::temp_dir()
+    }
+
+    /// Effective downloads folder: the configured custom folder, or the OS
+    /// Downloads folder when unset.
+    pub fn resolved_downloads_dir(&self) -> PathBuf {
+        let configured = self.downloads_dir.trim();
+        if configured.is_empty() {
+            Self::default_downloads_dir()
+        } else {
+            PathBuf::from(configured)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn email_parsed_from_credential() {
+        let cred = "Email=alice@example.com\nandroidId=abc\nToken=aas_et/xyz";
+        assert_eq!(email_from_auth_data(cred).as_deref(), Some("alice@example.com"));
+        assert_eq!(
+            email_from_auth_data("androidId=abc&token=x&email=bob@example.org").as_deref(),
+            Some("bob@example.org")
+        );
+        assert_eq!(email_from_auth_data("Token=aas_et/xyz"), None);
+        assert_eq!(email_from_auth_data(""), None);
+    }
+
+    #[test]
+    fn legacy_fields_migrate_into_accounts() {
+        let mut s = AppSettings {
+            google_auth_data: "Email=alice@example.com\nToken=aas_et/abc".into(),
+            google_cookies_path: r"C:\tmp\cookies.txt".into(),
+            ..Default::default()
+        };
+        s.migrate();
+        assert_eq!(s.google_accounts.len(), 2);
+        assert_eq!(s.google_accounts[0].email, "alice@example.com");
+        assert_eq!(s.google_accounts[1].email, "Browser cookies");
+        assert!(s.google_accounts[1].auth_data.starts_with("cookies:"));
+        assert!(s.google_auth_data.is_empty());
+        assert!(s.google_cookies_path.is_empty());
+        assert_eq!(s.active_google_account, "alice@example.com");
+        // A second migration is a no-op.
+        s.migrate();
+        assert_eq!(s.google_accounts.len(), 2);
+    }
+
+    #[test]
+    fn add_switch_and_remove_accounts() {
+        let mut s = AppSettings::default();
+        s.add_google_account("alice@example.com", "cred-a");
+        s.add_google_account("bob@example.com", "cred-b");
+        assert_eq!(s.google_accounts.len(), 2);
+        assert!(s.set_active_google_account("BOB@example.com"));
+        assert_eq!(s.active_google_account, "bob@example.com");
+        assert_eq!(s.active_account().unwrap().email, "bob@example.com");
+        // Updating an existing account keeps one entry.
+        s.add_google_account("alice@example.com", "cred-a2");
+        assert_eq!(s.google_accounts.len(), 2);
+        assert_eq!(s.google_accounts[0].auth_data, "cred-a2");
+        assert!(s.remove_google_account("bob@example.com"));
+        assert_eq!(s.active_google_account, "alice@example.com");
+        assert!(!s.remove_google_account("nobody@example.com"));
+        assert!(s.remove_google_account("alice@example.com"));
+        assert!(s.active_google_account.is_empty());
+        assert!(s.active_account().is_none());
+    }
+
+    #[test]
+    fn unknown_keys_survive_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let json = r#"{
+            "folders": [],
+            "gotohp_path": "C:\\gotohp.exe",
+            "delete_after_upload": true
+        }"#;
+        std::fs::write(AppSettings::settings_path(dir.path()), json).unwrap();
+        let mut s = AppSettings::load(dir.path());
+        assert_eq!(
+            s.extra.get("gotohp_path").and_then(|v| v.as_str()),
+            Some(r"C:\gotohp.exe")
+        );
+        s.add_google_account("alice@example.com", "cred");
+        s.save(dir.path()).unwrap();
+        let saved = std::fs::read_to_string(AppSettings::settings_path(dir.path())).unwrap();
+        let value: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(value["gotohp_path"], r"C:\gotohp.exe");
+        assert_eq!(value["delete_after_upload"], true);
+        assert_eq!(value["google_accounts"][0]["email"], "alice@example.com");
+        let reloaded = AppSettings::load(dir.path());
+        assert_eq!(reloaded.google_accounts.len(), 1);
+        assert_eq!(reloaded.active_google_account, "alice@example.com");
+    }
+
+    #[test]
+    fn background_source_defaults_to_bing_and_clear_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        // Older settings files have no background_url field.
+        std::fs::write(AppSettings::settings_path(dir.path()), r#"{"folders":[]}"#).unwrap();
+        let mut s = AppSettings::load(dir.path());
+        assert_eq!(s.background_url, "bing-daily");
+        // Explicitly clearing it (string background) must survive reload.
+        s.background_url.clear();
+        s.save(dir.path()).unwrap();
+        let reloaded = AppSettings::load(dir.path());
+        assert_eq!(reloaded.background_url, "");
+        // A custom URL round-trips too.
+        let mut custom = reloaded;
+        custom.background_url = "https://example.com/wall.jpg".into();
+        custom.save(dir.path()).unwrap();
+        assert_eq!(
+            AppSettings::load(dir.path()).background_url,
+            "https://example.com/wall.jpg"
+        );
+    }
+
+    #[test]
+    fn custom_storage_paths_and_quality_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = AppSettings::default();
+        assert_eq!(s.background_url, "bing-daily");
+        assert!(s.temp_dir.is_empty());
+        assert!(s.downloads_dir.is_empty());
+        assert_eq!(s.resolved_temp_dir(), std::env::temp_dir());
+        assert_eq!(s.resolved_downloads_dir(), AppSettings::default_downloads_dir());
+
+        s.video_quality = "original".into();
+        s.temp_dir = r"D:\LocalView\Temp".into();
+        s.downloads_dir = r"D:\LocalView\Downloads".into();
+        s.save(dir.path()).unwrap();
+        let reloaded = AppSettings::load(dir.path());
+        assert_eq!(reloaded.video_quality, "original");
+        assert_eq!(reloaded.temp_dir, r"D:\LocalView\Temp");
+        assert_eq!(reloaded.downloads_dir, r"D:\LocalView\Downloads");
+        assert_eq!(reloaded.resolved_temp_dir(), PathBuf::from(r"D:\LocalView\Temp"));
+        assert_eq!(
+            reloaded.resolved_downloads_dir(),
+            PathBuf::from(r"D:\LocalView\Downloads")
+        );
+    }
+}

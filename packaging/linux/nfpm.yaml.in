@@ -1,0 +1,29 @@
+name: google-photos-desktop-client
+arch: @ARCH@
+platform: linux
+version: @VERSION@
+release: "1"
+section: graphics
+priority: optional
+maintainer: Google Photos Desktop Client contributors
+vendor: Google Photos Desktop Client
+license: MITNC-1.0
+description: |
+  Browse local media folders and Google Photos in one desktop app.
+  Includes library views, tags and categories, DASH streaming, and original downloads.
+contents:
+  - src: @STAGE@/usr/lib/google-photos-desktop-client
+    dst: /usr/lib/google-photos-desktop-client
+    type: tree
+  - src: /usr/lib/google-photos-desktop-client/GooglePhotosDesktopClient
+    dst: /usr/bin/gphotos-desktop
+    type: symlink
+  - src: /usr/lib/google-photos-desktop-client/GooglePhotosDesktopClient
+    dst: /usr/bin/google-photos-desktop-client
+    type: symlink
+  - src: @STAGE@/usr/share/applications/google-photos-desktop-client.desktop
+    dst: /usr/share/applications/google-photos-desktop-client.desktop
+  - src: @STAGE@/usr/share/icons/hicolor/scalable/apps/google-photos-desktop-client.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/google-photos-desktop-client.svg
+  - src: @STAGE@/usr/share/doc/google-photos-desktop-client/LICENSE
+    dst: /usr/share/doc/google-photos-desktop-client/LICENSE

@@ -1,0 +1,12 @@
+# Code owners for the entire repository.
+#
+# TODO: replace @YOUR_GITHUB_USERNAME with your real GitHub handle before
+# enabling branch protection / code-owner review. The maintainer setup script
+# can do this for you:
+#
+#   ./scripts/setup-github-protection.ps1 -Owner <your-handle> -UpdateCodeowners
+#
+# With "Require review from Code Owners" enabled on `main`, only this account's
+# approval satisfies the code-owner requirement.
+
+* @YOUR_GITHUB_USERNAME

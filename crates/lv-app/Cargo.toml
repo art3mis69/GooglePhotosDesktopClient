@@ -1,0 +1,33 @@
+[package]
+name = "lv-app"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[[bin]]
+name = "GooglePhotosDesktopClient"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+lv-core.workspace = true
+lv-platform.workspace = true
+lv-log.workspace = true
+lv-google = { path = "../lv-google" }
+gpui = "0.3.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }
+smallvec = "1"
+async-channel = "2"
+ureq = { version = "2", features = ["gzip"] }
+chrono = "0.4"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui_platform = "0.3.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = "0.3.0"
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui_platform = { version = "0.3.0", features = ["x11"] }
+
