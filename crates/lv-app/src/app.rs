@@ -822,6 +822,7 @@ fn build_ureq_agent(connect_secs: u64, io_secs: u64) -> ureq::Agent {
         .timeout_recv_response(Some(io))
         .timeout_per_read(Some(io))
         .timeout_per_write(Some(io))
+        .max_redirects(0)
         .build()
         .into()
 }
@@ -839,7 +840,7 @@ fn fetch_url_bytes(url: &str) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
     const MAX_BYTES: u64 = 32 * 1024 * 1024;
     let agent = build_ureq_agent(15, 30);
-    let resp = agent.get(url).call()?;
+    let resp = lv_google::get_url_with_redirects(&agent, url, &[], true)?;
     if let Some(len) = response_content_length(&resp)
         && len > MAX_BYTES
     {
@@ -864,12 +865,19 @@ fn fetch_background_image_bytes(source: &str) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
     const MAX_BYTES: u64 = 16 * 1024 * 1024;
     let source = source.trim();
+    // Reject control characters in configured URLs before parsing/fetching.
+    if source.chars().any(|c| c.is_control()) {
+        anyhow::bail!("Background URL contains control characters");
+    }
     let url = if source.eq_ignore_ascii_case("bing-daily") {
         let agent = build_ureq_agent(15, 15);
-        let resp = agent
-            .get("https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=1&mkt=en-US")
-            .call()
-            .map_err(|e| anyhow::anyhow!("Bing wallpaper request failed: {e}"))?;
+        let resp = lv_google::get_url_with_redirects(
+            &agent,
+            "https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=1&mkt=en-US",
+            &[],
+            false,
+        )
+        .map_err(|e| anyhow::anyhow!("Bing wallpaper request failed: {e}"))?;
         let mut body = String::new();
         resp.into_body()
             .into_reader()
@@ -880,7 +888,12 @@ fn fetch_background_image_bytes(source: &str) -> anyhow::Result<Vec<u8>> {
             .map_err(|e| anyhow::anyhow!("Bing wallpaper response invalid: {e}"))?;
         let urlbase = json["images"][0]["urlbase"]
             .as_str()
-            .filter(|s| !s.is_empty())
+            .filter(|s| {
+                !s.is_empty()
+                    && s.starts_with('/')
+                    && !s.starts_with("//")
+                    && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+            })
             .ok_or_else(|| anyhow::anyhow!("Bing wallpaper response had no image"))?;
         format!("https://www.bing.com{urlbase}_1920x1080.jpg")
     } else if source.starts_with("https://") || source.starts_with("http://") {
@@ -891,9 +904,7 @@ fn fetch_background_image_bytes(source: &str) -> anyhow::Result<Vec<u8>> {
         ));
     };
     let agent = build_ureq_agent(25, 25);
-    let resp = agent
-        .get(&url)
-        .call()
+    let resp = lv_google::get_url_with_redirects(&agent, &url, &[], false)
         .map_err(|e| anyhow::anyhow!("background download failed: {e}"))?;
     if let Some(len) = response_content_length(&resp)
         && len > MAX_BYTES
@@ -934,13 +945,11 @@ fn download_url_to_file_headers(
     dest: &Path,
 ) -> anyhow::Result<()> {
     use std::io::{Read, Write};
-    lv_google::validate_google_url(url)?;
     let agent = build_ureq_agent(15, 60);
-    let mut req = agent.get(url).header("Accept-Encoding", "identity");
-    for (k, v) in headers {
-        req = req.header(k.as_str(), v.as_str());
-    }
-    let resp = req.call()?;
+    let mut all_headers = Vec::with_capacity(headers.len() + 1);
+    all_headers.push(("Accept-Encoding".to_string(), "identity".to_string()));
+    all_headers.extend(headers.iter().cloned());
+    let resp = lv_google::get_url_with_redirects(&agent, url, &all_headers, true)?;
     let expected = response_content_length(&resp).unwrap_or(0);
     let mut reader = resp.into_body().into_reader();
     let mut file = std::fs::OpenOptions::new()
@@ -1031,11 +1040,10 @@ fn download_original_progressive(
         }
     };
     let agent = build_ureq_agent(15, 60);
-    let mut req = agent.get(&source.url).header("Accept-Encoding", "identity");
-    for (k, v) in &source.headers {
-        req = req.header(k.as_str(), v.as_str());
-    }
-    let resp = req.call()?;
+    let mut all_headers = Vec::with_capacity(source.headers.len() + 1);
+    all_headers.push(("Accept-Encoding".to_string(), "identity".to_string()));
+    all_headers.extend(source.headers.iter().cloned());
+    let resp = lv_google::get_url_with_redirects(&agent, &source.url, &all_headers, true)?;
     let total = response_content_length(&resp).unwrap_or(gp.size_bytes);
     if total > 0 {
         handle.set_total(total);
@@ -1398,6 +1406,9 @@ fn parse_subtitle_str(content: &str) -> Vec<SubtitleCue> {
                 end_ms: end,
                 text: text_lines.join("\n"),
             });
+            if cues.len() >= 50_000 {
+                break;
+            }
         }
     }
     cues.sort_by_key(|c| (c.start_ms, c.end_ms));
@@ -1405,8 +1416,17 @@ fn parse_subtitle_str(content: &str) -> Vec<SubtitleCue> {
 }
 
 fn parse_subtitle_file(path: &Path) -> anyhow::Result<Vec<SubtitleCue>> {
-    let bytes = std::fs::read(path)
+    use std::io::Read;
+    const MAX_SUBTITLE_BYTES: u64 = 8 * 1024 * 1024;
+    let file = std::fs::File::open(path)
+        .map_err(|e| anyhow::anyhow!("failed to open {}: {e}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SUBTITLE_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| anyhow::anyhow!("failed to read {}: {e}", path.display()))?;
+    if bytes.len() as u64 > MAX_SUBTITLE_BYTES {
+        anyhow::bail!("subtitle file is too large (max 8 MB)");
+    }
     let text = decode_subtitle_bytes(&bytes);
     Ok(parse_subtitle_str(&text))
 }

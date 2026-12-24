@@ -150,8 +150,22 @@ pub struct AppSettings {
 
 impl std::fmt::Debug for AppSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let path_state = |value: &str| {
+            if value.trim().is_empty() {
+                "<default>"
+            } else {
+                "<redacted>"
+            }
+        };
+        let background_state = if self.background_url.trim().is_empty() {
+            "<none>"
+        } else if self.background_url.eq_ignore_ascii_case("bing-daily") {
+            "bing-daily"
+        } else {
+            "<redacted>"
+        };
         f.debug_struct("AppSettings")
-            .field("folders", &self.folders)
+            .field("folder_count", &self.folders.len())
             .field("google_accounts", &self.google_accounts)
             .field("active_google_account", &"<redacted>")
             .field("google_auth_data", &"<redacted>")
@@ -159,9 +173,9 @@ impl std::fmt::Debug for AppSettings {
             .field("theme_mode", &self.theme_mode)
             .field("theme_name", &self.theme_name)
             .field("video_quality", &self.video_quality)
-            .field("temp_dir", &self.temp_dir)
-            .field("downloads_dir", &self.downloads_dir)
-            .field("background_url", &self.background_url)
+            .field("temp_dir", &path_state(&self.temp_dir))
+            .field("downloads_dir", &path_state(&self.downloads_dir))
+            .field("background_url", &background_state)
             .field("credential_decrypt_failed", &self.credential_decrypt_failed)
             .finish()
     }

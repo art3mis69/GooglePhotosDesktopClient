@@ -70,7 +70,7 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
       - name: Install Inno Setup
         shell: pwsh
-        run: choco install innosetup --version=6.7.1 -y --no-progress
+        run: ./scripts/install-innosetup.ps1
       - name: Build portable package and installer (signed, non-PR)
         if: github.event_name != 'pull_request'
         shell: pwsh

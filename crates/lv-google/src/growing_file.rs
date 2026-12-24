@@ -56,6 +56,7 @@ struct Inner {
     state: Mutex<State>,
     cv: Condvar,
     stop: AtomicBool,
+    connections: AtomicUsize,
 }
 
 /// Cheap cloneable writer-side handle used by the download loop.
@@ -168,6 +169,7 @@ impl GrowingFileServer {
             }),
             cv: Condvar::new(),
             stop: AtomicBool::new(false),
+            connections: AtomicUsize::new(0),
         });
 
         let ext = path
@@ -182,36 +184,34 @@ impl GrowingFileServer {
         let accept_path = path.clone();
         let accept = thread::spawn(move || {
             const MAX_CONNECTIONS: usize = 64;
-            let active = Arc::new(AtomicUsize::new(0));
             while !accept_inner.stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                        if accept_inner.connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
                             drop(stream);
                             continue;
                         }
-                        active.fetch_add(1, Ordering::SeqCst);
+                        accept_inner.connections.fetch_add(1, Ordering::SeqCst);
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_nodelay(true);
                         let inner = accept_inner.clone();
+                        let guard_inner = accept_inner.clone();
                         let file_path = accept_path.clone();
                         let ep = Arc::clone(&expected_path);
-                        let active_for_thread = Arc::clone(&active);
-                        let active_on_fail = Arc::clone(&active);
                         let spawned = thread::Builder::new().name("lv-growing-conn".into()).spawn(
                             move || {
-                                struct Guard(Arc<AtomicUsize>);
+                                struct Guard(Arc<Inner>);
                                 impl Drop for Guard {
                                     fn drop(&mut self) {
-                                        self.0.fetch_sub(1, Ordering::SeqCst);
+                                        self.0.connections.fetch_sub(1, Ordering::SeqCst);
                                     }
                                 }
-                                let _guard = Guard(active_for_thread);
+                                let _guard = Guard(guard_inner);
                                 let _ = serve_connection(stream, &file_path, &inner, &ep, port);
                             },
                         );
                         if spawned.is_err() {
-                            active_on_fail.fetch_sub(1, Ordering::SeqCst);
+                            accept_inner.connections.fetch_sub(1, Ordering::SeqCst);
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -249,6 +249,17 @@ impl GrowingFileServer {
     }
 }
 
+fn remove_file_with_retry(path: &Path) {
+    for attempt in 0..5 {
+        match std::fs::remove_file(path) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) if attempt < 4 => thread::sleep(Duration::from_millis(40)),
+            Err(_) => break,
+        }
+    }
+}
+
 impl Drop for GrowingFileServer {
     fn drop(&mut self) {
         self.inner.stop.store(true, Ordering::SeqCst);
@@ -256,15 +267,28 @@ impl Drop for GrowingFileServer {
         if let Some(handle) = self.accept.take() {
             let _ = handle.join();
         }
-        // Retry briefly in case a player connection is still closing its file
-        // handle; otherwise the next app launch cleans this stale temp file.
-        for attempt in 0..5 {
-            match std::fs::remove_file(&self.path) {
-                Ok(()) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-                Err(_) if attempt < 4 => thread::sleep(std::time::Duration::from_millis(40)),
-                Err(_) => break,
-            }
+        if self.inner.connections.load(Ordering::SeqCst) == 0 {
+            remove_file_with_retry(&self.path);
+            return;
+        }
+        // A player connection may still be draining a socket write (up to the
+        // 30s write timeout). Delete the private temp file after it exits; the
+        // startup cleanup remains a fallback if the process ends first.
+        let inner = Arc::clone(&self.inner);
+        let path = self.path.clone();
+        let spawned = thread::Builder::new()
+            .name("lv-growing-cleanup".into())
+            .spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(35);
+                while inner.connections.load(Ordering::SeqCst) != 0
+                    && std::time::Instant::now() < deadline
+                {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                remove_file_with_retry(&path);
+            });
+        if spawned.is_err() {
+            remove_file_with_retry(&self.path);
         }
     }
 }

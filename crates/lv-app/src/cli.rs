@@ -52,10 +52,22 @@ pub fn run(args: &[String]) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             lv_log::error("cli", &format!("{e}"));
-            eprintln!("error: {e}");
+            eprintln!("error: {}", sanitize_terminal(&format!("{e}")));
             1
         }
     }
+}
+
+/// Replace control characters so untrusted media/album names cannot inject
+/// ANSI escape sequences into a terminal.
+fn sanitize_terminal(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\r' | '\t' => ' ',
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect()
 }
 
 fn run_inner(args: &[String]) -> anyhow::Result<()> {
@@ -363,13 +375,13 @@ fn print_rows(rows: &[Row], json: bool) {
             .unwrap_or_default();
         println!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            r.source,
-            r.kind,
+            sanitize_terminal(r.source),
+            sanitize_terminal(r.kind),
             res,
             format_bytes(r.size_bytes),
             date,
-            r.name,
-            id
+            sanitize_terminal(r.name.as_str()),
+            sanitize_terminal(id.as_str())
         );
     }
 }
@@ -457,7 +469,12 @@ fn cmd_albums(args: &[String]) -> anyhow::Result<()> {
         );
     } else {
         for a in &albums {
-            println!("{}\t{}\t{}", a.item_count, a.title, a.media_key);
+            println!(
+                "{}\t{}\t{}",
+                a.item_count,
+                sanitize_terminal(a.title.as_str()),
+                sanitize_terminal(a.media_key.as_str())
+            );
         }
     }
     Ok(())
@@ -573,7 +590,23 @@ fn cmd_download(args: &[String]) -> anyhow::Result<()> {
             json!({"downloaded": dest.display().to_string(), "media_key": media_key, "name": item.display_name()})
         );
     } else {
-        println!("Downloaded to {}", dest.display());
+        println!(
+            "Downloaded to {}",
+            sanitize_terminal(dest.display().to_string().as_str())
+        );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_output_strips_control_characters() {
+        let cleaned = sanitize_terminal("bad\u{1b}[31mname\nnext");
+        assert!(!cleaned.contains('\u{1b}'));
+        assert!(!cleaned.contains('\n'));
+        assert!(cleaned.contains("bad"));
+    }
 }

@@ -189,6 +189,7 @@ pub fn measure_network_mbps(manifest: &str) -> Option<f64> {
         .user_agent(SEGMENT_USER_AGENT)
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
+        .redirect(crate::google_https_redirect_policy())
         .build()
         .ok()?;
     // Read across several segments: a single segment can be as small as a few
@@ -496,7 +497,9 @@ impl StreamProxy {
                 if let Some(t) = downloader {
                     let _ = t.join();
                 }
-                wait_for_connections(&cleanup_shared, Duration::from_secs(2));
+                // Socket writes can block for up to 30s; wait long enough for
+                // handlers to observe `stop` and release the temp file handle.
+                wait_for_connections(&cleanup_shared, Duration::from_secs(35));
                 remove_temp_with_retry(&path);
             });
         if spawned.is_err() {
@@ -630,17 +633,16 @@ fn download_impl(shared: &Shared, path: &std::path::Path, source: &HttpSource) -
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(PROXY_USER_AGENT)
         .http_status_as_error(false)
+        .https_only(true)
+        .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_per_read(Some(Duration::from_secs(30)))
         .timeout_per_write(Some(Duration::from_secs(30)))
         .build()
         .into();
-    let mut req = agent.get(&source.url);
-    for (name, value) in &source.headers {
-        req = req.header(name.as_str(), value.as_str());
-    }
-    let resp = req.call().context("stream download request failed")?;
+    let resp = crate::get_url_with_redirects(&agent, &source.url, &source.headers, true)
+        .context("stream download request failed")?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
         bail!("stream download failed: HTTP {status}");
@@ -1849,12 +1851,14 @@ fn segment_client() -> Result<reqwest::blocking::Client> {
         .user_agent(SEGMENT_USER_AGENT)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(45))
+        .redirect(crate::google_https_redirect_policy())
         .build()
         .context("failed to build segment HTTP client")
 }
 
 fn fetch_bytes(client: &reqwest::blocking::Client, url: &str, attempts: usize) -> Result<Vec<u8>> {
     crate::validate_google_url(url).context("refusing untrusted stream URL")?;
+    const MAX_FETCH_BYTES: u64 = 256 * 1024 * 1024;
     let mut last_err = None;
     for attempt in 0..attempts.max(1) {
         match client.get(url).send() {
@@ -1863,8 +1867,12 @@ fn fetch_bytes(client: &reqwest::blocking::Client, url: &str, attempts: usize) -
                 if !status.is_success() {
                     last_err = Some(anyhow::anyhow!("HTTP {status}"));
                 } else {
-                    match resp.bytes() {
-                        Ok(b) => return Ok(b.to_vec()),
+                    let mut body = Vec::new();
+                    match resp.take(MAX_FETCH_BYTES + 1).read_to_end(&mut body) {
+                        Ok(_) if body.len() as u64 > MAX_FETCH_BYTES => {
+                            last_err = Some(anyhow::anyhow!("response is too large"));
+                        }
+                        Ok(_) => return Ok(body),
                         Err(e) => last_err = Some(anyhow::anyhow!("body read failed: {e}")),
                     }
                 }

@@ -108,6 +108,43 @@ fn read_key(data_dir: &Path) -> Result<Option<[u8; KEY_LEN]>> {
 
 /// Remove abandoned key temp files older than an hour. Fresh temp files may
 /// belong to another process currently creating the key, so leave those alone.
+/// Publish a prepared temp file without clobbering an existing key. Returns
+/// false when another process won the creation race.
+#[cfg(windows)]
+fn publish_key_temp(tmp: &Path, path: &Path) -> Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    use windows::core::PCWSTR;
+    if path.exists() {
+        return Ok(false);
+    }
+    let from: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    match unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    } {
+        Ok(()) => Ok(true),
+        Err(e) if matches!(e.code().0 as u32, 5 | 80 | 183) && path.exists() => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("failed to publish {}", path.display())),
+    }
+}
+
+#[cfg(not(windows))]
+fn publish_key_temp(tmp: &Path, path: &Path) -> Result<bool> {
+    if path.exists() {
+        return Ok(false);
+    }
+    match std::fs::rename(tmp, path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("failed to publish {}", path.display())),
+    }
+}
+
 fn cleanup_stale_key_temps(data_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(data_dir) else {
         return;
@@ -196,32 +233,14 @@ fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
             }
             Err(_) => {
                 // Filesystems such as FAT/exFAT/network shares may not support
-                // hard links. Fall back to exclusive create without clobbering
-                // an existing key.
-                let mut opts = std::fs::OpenOptions::new();
-                opts.create_new(true).write(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    opts.mode(0o600);
-                }
-                match opts.open(&path) {
-                    Ok(mut file) => {
-                        file.write_all(&stored).with_context(|| {
-                            format!("failed to write credential key {}", path.display())
-                        })?;
-                        file.flush()?;
-                        file.sync_all()?;
-                        Ok(())
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        read_key(data_dir)?
-                            .ok_or_else(|| anyhow!("credential encryption key is missing"))?;
-                        Ok(())
-                    }
-                    Err(e) => Err(e).with_context(|| {
-                        format!("failed to publish credential key {}", path.display())
-                    }),
+                // hard links. Atomically publish the already-synced temp file
+                // without clobbering a key another process may have created.
+                if publish_key_temp(&tmp, &path)? {
+                    Ok(())
+                } else {
+                    read_key(data_dir)?
+                        .ok_or_else(|| anyhow!("credential encryption key is missing"))?;
+                    Ok(())
                 }
             }
         }
@@ -362,6 +381,24 @@ mod tests {
         assert!(decrypt(dir.path(), &encrypted).is_err());
         // Decryption must not silently create a new key.
         assert!(!dir.path().join(KEY_FILE).exists());
+    }
+
+    #[test]
+    fn publish_key_temp_does_not_clobber_existing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("existing.key");
+        let published = dir.path().join("published.key");
+        let tmp_existing = dir.path().join("one.tmp");
+        let tmp_new = dir.path().join("two.tmp");
+        std::fs::write(&existing, b"existing").unwrap();
+        std::fs::write(&tmp_existing, b"new").unwrap();
+        std::fs::write(&tmp_new, b"new").unwrap();
+        assert!(!publish_key_temp(&tmp_existing, &existing).unwrap());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"existing");
+        assert!(tmp_existing.exists());
+        assert!(publish_key_temp(&tmp_new, &published).unwrap());
+        assert_eq!(std::fs::read(&published).unwrap(), b"new");
+        assert!(!tmp_new.exists());
     }
 
     #[test]

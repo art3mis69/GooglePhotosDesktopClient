@@ -112,6 +112,11 @@ fn read_response_limited(resp: reqwest::blocking::Response, max_bytes: u64) -> R
     Ok(bytes)
 }
 
+fn read_text_response_limited(resp: reqwest::blocking::Response, max_bytes: u64) -> Result<String> {
+    let bytes = read_response_limited(resp, max_bytes)?;
+    String::from_utf8(bytes).context("response body was not valid UTF-8")
+}
+
 /// Parse `key=value\n...` response from Google auth endpoint.
 fn parse_auth_response_body(body: &str) -> HashMap<String, String> {
     body.lines()
@@ -176,7 +181,8 @@ fn exchange_for_bearer(client: &Client, form: &[(&str, &str)]) -> Result<(String
         .context("auth POST to android.googleapis.com failed")?;
 
     let status = resp.status();
-    let body = resp.text().context("reading auth response body")?;
+    let body =
+        read_text_response_limited(resp, 1024 * 1024).context("reading auth response body")?;
 
     if !status.is_success() {
         lv_log::warn("api", &format!("auth endpoint returned HTTP {status}"));
@@ -346,7 +352,8 @@ fn fetch_prepared_download_url(client: &Client, bearer: &str, media_key: &str) -
         );
         bail!("prepare-download endpoint returned HTTP {status}");
     }
-    let bytes = resp.bytes().context("reading prepare-download response")?;
+    let bytes =
+        read_response_limited(resp, 1024 * 1024).context("reading prepare-download response")?;
     parse_prepare_download_response(&bytes).map_err(|e| {
         lv_log::error("api", &format!("prepare-download response invalid: {e}"));
         e
@@ -409,6 +416,8 @@ fn mobile_download_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent(PHOTOS_USER_AGENT)
         .http_status_as_error(false)
+        .https_only(true)
+        .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(12)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .timeout_per_read(Some(Duration::from_secs(60)))
@@ -455,11 +464,11 @@ fn stream_mobile_item_to_file_progress(
     };
     let url = resolve_mobile_download_url(prepare_client, bearer, &item.media_key, &fallback)?;
     let agent = mobile_download_agent();
-    let resp = agent
-        .get(&url)
-        .header("Authorization", format!("Bearer {bearer}"))
-        .header("Accept-Encoding", "identity")
-        .call()
+    let headers = vec![
+        ("Authorization".to_string(), format!("Bearer {bearer}")),
+        ("Accept-Encoding".to_string(), "identity".to_string()),
+    ];
+    let resp = crate::get_url_with_redirects(&agent, &url, &headers, true)
         .context("authenticated download GET failed")?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
@@ -758,7 +767,8 @@ fn mobile_dash_manifest(client: &Client, bearer: &str, media_key: &str) -> Resul
         );
         bail!("DASH manifest request failed: HTTP {status}");
     }
-    let text = resp.text().context("failed to read DASH manifest body")?;
+    let text = read_text_response_limited(resp, 16 * 1024 * 1024)
+        .context("failed to read DASH manifest body")?;
     if !text.contains("<MPD") {
         lv_log::error("api", "DASH manifest response was not an MPD document");
         bail!("DASH manifest response was not an MPD document");
@@ -905,7 +915,7 @@ pub fn add_google_account_from_oauth_token(oauth_token: &str) -> Result<(String,
         })
         .context("contacting Google authentication failed")?;
     let status = resp.status();
-    let body = resp.text().unwrap_or_default();
+    let body = read_text_response_limited(resp, 1024 * 1024).unwrap_or_default();
     if !status.is_success() {
         lv_log::warn(
             "api",
@@ -960,19 +970,6 @@ pub fn add_google_account_from_oauth_token(oauth_token: &str) -> Result<(String,
 // one-time web tokens (`oauth2_4/...`) exchanged via the gpsoauth flow
 // ---------------------------------------------------------------------------
 
-/// Generate a random-looking 16-hex-character Android ID for auth requests.
-fn generate_android_id() -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
-        .hash(&mut h);
-    std::process::id().hash(&mut h);
-    format!("{:016x}", h.finish())
-}
-
 /// Step 1 of the gpsoauth web-token flow (`perform_oauth`): exchange a
 /// one-time `oauth2_4/...` web token for a durable master token
 /// (`oauth2rt_...`). Tries `android.clients.google.com` first, then
@@ -1024,7 +1021,7 @@ fn exchange_web_token_for_master(
             }
         };
         let status = resp.status();
-        let body = resp.text().unwrap_or_default();
+        let body = read_text_response_limited(resp, 1024 * 1024).unwrap_or_default();
         if !status.is_success() {
             last_err = Some(anyhow::anyhow!(
                 "{url} returned HTTP {status} ({} bytes)",
@@ -1112,12 +1109,13 @@ impl OauthTokenClient {
             .user_agent(PHOTOS_USER_AGENT)
             .connect_timeout(Duration::from_secs(12))
             .timeout(Duration::from_secs(45))
+            .redirect(crate::google_https_redirect_policy())
             .build()
             .context("failed to build reqwest client")?;
         Ok(Self {
             master_token: token,
             email: None,
-            android_id: generate_android_id(),
+            android_id: random_android_id()?,
             token_cache: TokenCache::default(),
             client,
         })
@@ -1144,9 +1142,10 @@ impl OauthTokenClient {
             .user_agent(PHOTOS_USER_AGENT)
             .connect_timeout(Duration::from_secs(12))
             .timeout(Duration::from_secs(45))
+            .redirect(crate::google_https_redirect_policy())
             .build()
             .context("failed to build reqwest client")?;
-        let android_id = generate_android_id();
+        let android_id = random_android_id()?;
         let master_token = exchange_web_token_for_master(&client, web_token, email, &android_id)?;
         Ok(Self {
             master_token,
@@ -1323,6 +1322,7 @@ impl MobileClient {
             // (this used to leave the viewer stuck on "Preparing stream...").
             .connect_timeout(Duration::from_secs(12))
             .timeout(Duration::from_secs(45))
+            .redirect(crate::google_https_redirect_policy())
             .build()
             .context("failed to build reqwest client")?;
         Ok(Self {

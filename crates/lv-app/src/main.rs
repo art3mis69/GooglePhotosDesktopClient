@@ -56,6 +56,12 @@ fn main() {
     }
 
     let data_dir = AppSettings::default_data_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::create_dir_all(&data_dir);
+        let _ = std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700));
+    }
     lv_log::init(&data_dir.join("logs"));
     lv_log::info(
         "app",
