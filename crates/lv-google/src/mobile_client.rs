@@ -759,8 +759,8 @@ fn build_google_photos_credential(email: &str, master_token: &str, android_id: &
 
 fn random_android_id() -> Result<String> {
     let mut buf = [0u8; 8];
-    getrandom::getrandom(&mut buf)
-        .map_err(|e| anyhow::anyhow!("failed to generate random Android ID: {e}"))?;
+    getrandom::fill(&mut buf)
+        .map_err(|e| anyhow::anyhow!("failed to generate random Android ID: {e:?}"))?;
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 

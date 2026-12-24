@@ -3,15 +3,19 @@ updates:
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "daily"
-      time: "00:00"
+      interval: "cron"
+      cronjob: "0 0 * * *"
       timezone: "Etc/GMT"
-    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "daily"
-      time: "00:00"
+      interval: "cron"
+      cronjob: "0 0 * * *"
       timezone: "Etc/GMT"
-    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10

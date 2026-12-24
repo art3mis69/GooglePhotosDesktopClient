@@ -3,22 +3,18 @@ param(
     [string]$Owner,
 
     [string]$Repo = "",
-    [string]$Branch = "main",
     [switch]$UpdateCodeowners
 )
 
-# Applies branch protection to main so that:
-#   - all changes go through pull requests,
-#   - the owner's approval is required (CODEOWNERS),
-#   - the Windows CI checks must pass,
-#   - only the owner can push to the branch,
-#   - force pushes and branch deletion are blocked.
+# Applies the repository security settings:
+#   - branch ruleset for main: pull requests only (no direct pushes, even for
+#     admins), required CI checks, no force pushes, no deletions,
+#     conversation resolution required. Bypass list is empty.
+#   - repository setting: automatically delete head branches after merge
+#     (covers Dependabot branches).
 #
-# The owner is expected to be the repository admin. Admin bypass stays enabled
-# (enforce_admins = false) so a solo maintainer can still merge their own PRs;
-# everyone else must satisfy the required review and checks.
-#
-# Requires: GitHub CLI (https://cli.github.com/) authenticated as the owner.
+# Requires: GitHub CLI (https://cli.github.com/) authenticated as the owner
+# with admin access to the repository.
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -67,56 +63,60 @@ if ($UpdateCodeowners) {
     }
 }
 
-$payload = [ordered]@{
-    required_status_checks = [ordered]@{
-        strict   = $true
-        contexts = @("Test workspace", "Build Windows x64 portable + installer")
-    }
-    enforce_admins                = $false
-    required_pull_request_reviews = [ordered]@{
-        dismiss_stale_reviews           = $true
-        require_code_owner_reviews      = $true
-        required_approving_review_count = 1
-    }
-    restrictions = [ordered]@{
-        users = @($Owner)
-        teams = @()
-        apps  = @()
-    }
-    required_conversation_resolution = $true
-    allow_force_pushes               = $false
-    allow_deletions                  = $false
-    block_creations                  = $false
-    lock_branch                      = $false
-    allow_fork_syncing               = $true
-} | ConvertTo-Json -Depth 10
+$rulesetFile = Join-Path $repoRoot ".github/rulesets/protect-main.json"
+if (-not (Test-Path $rulesetFile)) {
+    throw "Missing ruleset file: $rulesetFile"
+}
+$rulesetName = (Get-Content -Raw -Path $rulesetFile | ConvertFrom-Json).name
 
-$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("gphotos-protection-" + [guid]::NewGuid().ToString("N") + ".json")
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText($tmp, $payload, $utf8NoBom)
+# Find an existing ruleset with the same name so the script is idempotent.
+$existingId = $null
 try {
-    & gh api --method PUT "repos/$Repo/branches/$Branch/protection" --input $tmp --silent
+    $existing = & gh api "repos/$Repo/rulesets" 2>$null
+    if ($LASTEXITCODE -eq 0 -and $existing) {
+        $parsed = $existing | ConvertFrom-Json
+        $match = @($parsed) | Where-Object { $_.name -eq $rulesetName } | Select-Object -First 1
+        if ($match) { $existingId = $match.id }
+    }
+} catch {
+    $existingId = $null
+}
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("gphotos-ruleset-" + [guid]::NewGuid().ToString("N") + ".json")
+Copy-Item -Path $rulesetFile -Destination $tmp -Force
+try {
+    if ($existingId) {
+        & gh api --method PUT "repos/$Repo/rulesets/$existingId" --input $tmp --silent
+    } else {
+        & gh api --method POST "repos/$Repo/rulesets" --input $tmp --silent
+    }
     if ($LASTEXITCODE -ne 0) {
-        throw @"
-Failed to apply branch protection to $Repo@$Branch.
-
-Common causes:
-  - The repository is private on a free plan (branch protection needs GitHub Pro/Team or a public repository).
-  - You are not an administrator of $Repo.
-  - The branch '$Branch' does not exist yet.
-
-You can also configure the same rules manually under Settings -> Branches / Rules.
-"@
+        throw "Failed to apply ruleset '$rulesetName' to $Repo. Check that the repository is public or your plan supports rulesets, and that you are an administrator."
     }
 } finally {
     Remove-Item -Force -ErrorAction SilentlyContinue $tmp
 }
 
-Write-Host "Applied branch protection to $Repo@$Branch."
-Write-Host "  - Changes require a pull request and one approval from @$Owner (CODEOWNERS)."
-Write-Host "  - Required checks: 'Test workspace' and 'Build Windows x64 portable + installer'."
-Write-Host "  - Only @$Owner may push; force pushes and deletions are blocked."
-Write-Host "  - As repository admin, @$Owner can still merge their own PRs (admin bypass)."
+# Automatically delete head branches (including Dependabot branches) after a
+# pull request is merged.
+$patchTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("gphotos-repo-patch-" + [guid]::NewGuid().ToString("N") + ".json")
+[System.IO.File]::WriteAllText($patchTmp, '{"delete_branch_on_merge":true}', $utf8NoBom)
+try {
+    & gh api --method PATCH "repos/$Repo" --input $patchTmp --silent
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to enable delete_branch_on_merge on $Repo. Ensure your token has repository administration permission."
+    }
+} finally {
+    Remove-Item -Force -ErrorAction SilentlyContinue $patchTmp
+}
+
+Write-Host "Applied ruleset '$rulesetName' to $Repo."
+Write-Host "  - Direct pushes to main are blocked for everyone (empty bypass list)."
+Write-Host "  - Pull requests are required; required checks: 'Test workspace' and 'Build Windows x64 portable + installer'."
+Write-Host "  - Force pushes, branch deletion, and unresolved review threads are blocked."
+Write-Host "  - Requested approvals: 0 (solo-maintainer setup; merge after checks pass)."
+Write-Host "Enabled automatic deletion of head branches after merge (including Dependabot branches)."
 
 # Warn about anyone else who could merge or close PRs.
 try {
