@@ -35,7 +35,7 @@ pub(crate) fn random_token(bytes: usize) -> Result<String> {
 /// Validate a Google service URL before sending credentials or making a local
 /// proxy request. Requires HTTPS, no embedded credentials/ports, and a trusted
 /// Google host suffix.
-pub(crate) fn validate_google_url(raw: &str) -> Result<url::Url> {
+pub fn validate_google_url(raw: &str) -> Result<url::Url> {
     let parsed = url::Url::parse(raw.trim()).context("invalid URL")?;
     if parsed.scheme() != "https" {
         bail!("refusing non-HTTPS URL");

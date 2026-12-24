@@ -90,13 +90,31 @@ fn post_library_page_request(client: &Client, bearer: &str, body: Vec<u8>) -> Re
         lv_log::warn("api", &msg);
         bail!("{msg}");
     }
-    resp.bytes()
+    read_response_limited(resp, 64 * 1024 * 1024)
         .map_err(|e| {
             lv_log::error("api", &format!("reading library page response failed: {e}"));
             e
         })
         .context("reading library page response bytes")
-        .map(|b| b.to_vec())
+}
+
+fn read_response_limited(
+    resp: reqwest::blocking::Response,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes {
+            bail!("response is too large ({len} bytes)");
+        }
+    }
+    let mut bytes = Vec::new();
+    resp.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .context("reading response body")?;
+    if bytes.len() as u64 > max_bytes {
+        bail!("response is too large");
+    }
+    Ok(bytes)
 }
 
 /// Parse `key=value\n...` response from Google auth endpoint.
@@ -221,10 +239,8 @@ fn fetch_mobile_thumbnail(
             crate::short_key_prefix(media_key, 16)
         );
     }
-    let bytes = resp
-        .bytes()
-        .context("reading thumbnail response bytes")?
-        .to_vec();
+    let bytes = read_response_limited(resp, 32 * 1024 * 1024)
+        .context("reading thumbnail response bytes")?;
     if bytes.is_empty() {
         bail!(
             "thumbnail endpoint returned an empty body for media key {}â€¦",
@@ -381,9 +397,8 @@ fn fetch_mobile_item_bytes(
         item.download_image_url()
     };
     let resp = download_mobile_item(client, client, bearer, &item.media_key, &fallback)?;
-    resp.bytes()
+    read_response_limited(resp, 512 * 1024 * 1024)
         .context("reading downloaded item bytes")
-        .map(|b| b.to_vec())
 }
 
 /// Stream the full original bytes of a mobile item to `dest`.
@@ -1323,11 +1338,13 @@ impl MobileClient {
     }
 
     /// Debug helper: returns the raw library-page response bytes for the first page.
+    #[cfg(any(test, feature = "debug-api"))]
     pub fn debug_raw_library_page(&mut self) -> Result<Vec<u8>> {
         self.post_library_page_inner("")
     }
 
     /// Debug helper: current bearer token (for live-verification examples only).
+    #[cfg(any(test, feature = "debug-api"))]
     #[doc(hidden)]
     pub fn debug_bearer(&mut self) -> Result<String> {
         self.bearer_token().map(str::to_string)
@@ -1336,16 +1353,19 @@ impl MobileClient {
     /// Debug helper: send an authenticated GET (bearer + photos UA) and report
     /// `(status, content_type, content_range, content_length)` without reading
     /// the body. Used by live-verification examples.
+    #[cfg(any(test, feature = "debug-api"))]
     #[doc(hidden)]
     pub fn debug_probe_url(
         &mut self,
         url: &str,
         range: Option<&str>,
     ) -> Result<(u16, String, String, String)> {
+        let url = crate::validate_google_url(url)
+            .context("refusing untrusted debug probe URL")?;
         let bearer = self.bearer_token()?.to_string();
         let mut req = self
             .client
-            .get(url)
+            .get(url.as_str())
             .header("Authorization", format!("Bearer {bearer}"));
         if let Some(r) = range {
             req = req.header("Range", r);

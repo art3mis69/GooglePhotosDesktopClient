@@ -269,16 +269,19 @@ impl GphotosClient for WebClient {
 
         // Strip any existing suffix parameters
         let base = strip_url_params(base_url);
-        if is_video {
-            Ok(format!("{base}=dv"))
+        let url = if is_video {
+            format!("{base}=dv")
         } else {
             // Prefer the direct download_url at [1] if present, otherwise derive from base_url.
             let dl_url = data.get(1).and_then(|v| v.as_str());
             match dl_url {
-                Some(u) if !u.is_empty() => Ok(u.to_string()),
-                _ => Ok(format!("{base}=d")),
+                Some(u) if !u.is_empty() => u.to_string(),
+                _ => format!("{base}=d"),
             }
-        }
+        };
+        crate::validate_google_url(&url)
+            .context("untrusted download URL in Google Photos response")?;
+        Ok(url)
     }
 }
 
@@ -399,7 +402,9 @@ fn parse_library_item(d: &Value) -> Option<GpItem> {
     }
 
     let thumb_url_raw = d.pointer("/1/0")?.as_str()?;
-    let base_url = strip_url_params(thumb_url_raw).to_string();
+    let base_url = crate::validate_google_url(strip_url_params(thumb_url_raw))
+        .ok()?
+        .to_string();
 
     let width = d
         .pointer("/1/1")

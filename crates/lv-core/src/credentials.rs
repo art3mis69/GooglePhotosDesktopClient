@@ -161,8 +161,36 @@ fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
                     .ok_or_else(|| anyhow!("credential encryption key is missing"))?;
                 Ok(())
             }
-            Err(e) => Err(e)
-                .with_context(|| format!("failed to publish credential key {}", path.display())),
+            Err(_) => {
+                // Filesystems such as FAT/exFAT/network shares may not support
+                // hard links. Fall back to exclusive create without clobbering
+                // an existing key.
+                let mut opts = std::fs::OpenOptions::new();
+                opts.create_new(true).write(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600);
+                }
+                match opts.open(&path) {
+                    Ok(mut file) => {
+                        file.write_all(&stored).with_context(|| {
+                            format!("failed to write credential key {}", path.display())
+                        })?;
+                        file.flush()?;
+                        file.sync_all()?;
+                        Ok(())
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        read_key(data_dir)?
+                            .ok_or_else(|| anyhow!("credential encryption key is missing"))?;
+                        Ok(())
+                    }
+                    Err(e) => Err(e).with_context(|| {
+                        format!("failed to publish credential key {}", path.display())
+                    }),
+                }
+            }
         }
     })();
     let _ = std::fs::remove_file(&tmp);

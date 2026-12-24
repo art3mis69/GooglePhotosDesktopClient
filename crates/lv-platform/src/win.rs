@@ -365,13 +365,13 @@ impl ShmFrameWriter {
         let locked_seq = final_seq.wrapping_sub(1);
         unsafe {
             let base = self.view.Value as *mut u8;
-            ptr::write_unaligned(base as *mut u32, width);
-            ptr::write_unaligned(base.add(4) as *mut u32, height);
-            ptr::write_unaligned(base.add(8) as *mut u64, locked_seq);
+            ptr::write_volatile(base as *mut u32, width);
+            ptr::write_volatile(base.add(4) as *mut u32, height);
+            ptr::write_volatile(base.add(8) as *mut u64, locked_seq);
             std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
             ptr::copy_nonoverlapping(bgra.as_ptr(), base.add(SHM_HEADER_SIZE), needed);
             std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
-            ptr::write_unaligned(base.add(8) as *mut u64, final_seq);
+            ptr::write_volatile(base.add(8) as *mut u64, final_seq);
         }
         Ok(())
     }
@@ -434,9 +434,9 @@ impl ShmFrameReader {
         unsafe {
             let base = self.view.Value as *const u8;
             for _ in 0..4 {
-                let s1 = ptr::read_unaligned(base.add(8) as *const u64);
-                let w = ptr::read_unaligned(base as *const u32);
-                let h = ptr::read_unaligned(base.add(4) as *const u32);
+                let s1 = ptr::read_volatile(base.add(8) as *const u64);
+                let w = ptr::read_volatile(base as *const u32);
+                let h = ptr::read_volatile(base.add(4) as *const u32);
                 if s1 != final_seq || w != expected_width || h != expected_height {
                     std::thread::yield_now();
                     continue;
@@ -444,7 +444,7 @@ impl ShmFrameReader {
                 std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
                 ptr::copy_nonoverlapping(base.add(SHM_HEADER_SIZE), bgra.as_mut_ptr(), needed);
                 std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-                let s2 = ptr::read_unaligned(base.add(8) as *const u64);
+                let s2 = ptr::read_volatile(base.add(8) as *const u64);
                 if s1 == s2 {
                     return Ok(BitmapFrame {
                         width: expected_width,

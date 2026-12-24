@@ -237,6 +237,7 @@ impl StreamProxy {
     /// Like [`StreamProxy::start`], but creates the temp file in `temp_dir`
     /// (defaults to the system temp directory when `None`).
     pub fn start_in(source: HttpSource, temp_dir: Option<&Path>) -> Result<Self> {
+        crate::validate_google_url(&source.url).context("refusing untrusted stream source URL")?;
         let (shared, temp_path) = setup_shared(temp_dir)?;
         let dl_shared = Arc::clone(&shared);
         let dl_path = temp_path.clone();

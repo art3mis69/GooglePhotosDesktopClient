@@ -35,6 +35,7 @@
 
 # Credentials and account secrets — never commit these
 settings.json
+settings.json.corrupt
 *.pfx
 *.p12
 *.pem

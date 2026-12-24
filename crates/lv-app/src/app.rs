@@ -644,6 +644,7 @@ fn download_url_to_file_headers(
     dest: &Path,
 ) -> anyhow::Result<()> {
     use std::io::{Read, Write};
+    lv_google::validate_google_url(url)?;
     let agent = build_ureq_agent(15, 60);
     let mut req = agent.get(url).header("Accept-Encoding", "identity");
     for (k, v) in headers {

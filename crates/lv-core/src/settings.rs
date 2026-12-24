@@ -288,7 +288,7 @@ impl AppSettings {
                     &format!("settings file is corrupt; preserving it and using defaults: {e}"),
                 );
                 let backup = data_dir.join("settings.json.corrupt");
-                let _ = std::fs::write(&backup, &bytes);
+                let _ = write_atomic(&backup, &bytes);
                 return Self::default();
             }
         };
