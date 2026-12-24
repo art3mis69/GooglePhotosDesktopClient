@@ -220,7 +220,12 @@ impl ShmFrameReader {
     pub fn open(_name: &str) -> Result<Self> {
         bail!("built-in video playback is currently implemented on Windows only")
     }
-    pub fn read_frame(&self, _expected_width: u32, _expected_height: u32) -> Result<BitmapFrame> {
+    pub fn read_frame(
+        &self,
+        _expected_width: u32,
+        _expected_height: u32,
+        _expected_seq: u64,
+    ) -> Result<BitmapFrame> {
         bail!("unsupported platform")
     }
 }

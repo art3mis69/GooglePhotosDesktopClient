@@ -258,7 +258,7 @@ fn load_rows(
             Vec::new()
         };
         for m in items {
-            let key = format!("local:{}", m.path.display());
+            let key = format!("local:{}", lv_core::path_to_db(&m.path));
             let tags = tags_map.get(&key).cloned().unwrap_or_default();
             let category = categories.get(&key).cloned();
             rows.push(Row {
