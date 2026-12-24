@@ -15,7 +15,7 @@ kamadak-exif = "0.6"
 imagesize = "0.14"
 ring = "0.17"
 base64 = "0.22"
-getrandom = "0.2"
+getrandom = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
