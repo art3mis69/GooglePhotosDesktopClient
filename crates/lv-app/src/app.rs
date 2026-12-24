@@ -466,7 +466,7 @@ fn now_micros() -> u128 {
 fn random_hex(bytes: usize) -> String {
     let len = bytes.clamp(8, 64);
     let mut buf = vec![0u8; len];
-    if getrandom::getrandom(&mut buf).is_err() {
+    if getrandom::fill(&mut buf).is_err() {
         let seed = now_micros() as u64 ^ ((std::process::id() as u64) << 32);
         for (i, b) in buf.iter_mut().enumerate() {
             *b = (seed.rotate_left((i as u32 * 5) % 64) as u8)
