@@ -5875,19 +5875,16 @@ impl LocalViewApp {
 
                         if let Some((path_str, cur_pos)) = vlc_launch {
                             if let Some(vlc) = app.vlc_path.clone() {
-                                // Hand the growing server (and its temp file) to the
-                                // VLC hand-off list so the file stays alive while VLC
-                                // reads it.
-                                if let Some(server) =
-                                    app.viewer.as_mut().and_then(|v| v.growing_server.take())
-                                {
-                                    app.vlc_growing_handoffs.push(server);
-                                    while app.vlc_growing_handoffs.len() > 4 {
-                                        app.vlc_growing_handoffs.remove(0);
-                                    }
-                                }
+                                let growing_server =
+                                    app.viewer.as_mut().and_then(|v| v.growing_server.take());
                                 match launch_vlc(&vlc, &path_str, cur_pos) {
                                     Ok(()) => {
+                                        if let Some(server) = growing_server {
+                                            app.vlc_growing_handoffs.push(server);
+                                            while app.vlc_growing_handoffs.len() > 4 {
+                                                app.vlc_growing_handoffs.remove(0);
+                                            }
+                                        }
                                         if let Some(v) = app.viewer.as_mut() {
                                             if let Some(ref session) = v.video {
                                                 session.send(VideoCommand::Pause);
@@ -5905,6 +5902,11 @@ impl LocalViewApp {
                                         );
                                     }
                                     Err(e) => {
+                                        if let Some(server) = growing_server {
+                                            if let Some(v) = app.viewer.as_mut() {
+                                                v.growing_server = Some(server);
+                                            }
+                                        }
                                         app.set_viewer_toast(
                                             format!("Could not launch VLC: {e}"),
                                             cx,
@@ -5975,55 +5977,66 @@ impl LocalViewApp {
                     } else {
                         server.url()
                     };
-                    if let Some(session) = self.viewer.as_mut().and_then(|v| v.video.take()) {
-                        session.stop();
-                    }
-                    self.vlc_growing_handoffs.push(server);
-                    while self.vlc_growing_handoffs.len() > 4 {
-                        self.vlc_growing_handoffs.remove(0);
-                    }
-                    if let Some(v) = self.viewer.as_mut() {
-                        v.video = None;
-                        v.video_playing = false;
-                        v.original_downloading = false;
-                        v.quality_original = false;
-                        v.download_progress = None;
-                    }
-                    Some(url)
+                    Some((server, url))
                 } else {
                     None
                 };
-                if let Some(url) = growing_target {
+                if let Some((server, url)) = growing_target {
                     match launch_vlc(&vlc, &url, pos_ms) {
-                        Ok(()) => self.set_viewer_toast(
-                            format!("Streaming original {} in VLC", item.display_name()),
-                            cx,
-                        ),
-                        Err(e) => self.set_viewer_toast(format!("Could not launch VLC: {e}"), cx),
+                        Ok(()) => {
+                            if let Some(session) = self.viewer.as_mut().and_then(|v| v.video.take()) {
+                                session.stop();
+                            }
+                            self.vlc_growing_handoffs.push(server);
+                            while self.vlc_growing_handoffs.len() > 4 {
+                                self.vlc_growing_handoffs.remove(0);
+                            }
+                            if let Some(v) = self.viewer.as_mut() {
+                                v.video = None;
+                                v.video_playing = false;
+                                v.original_downloading = false;
+                                v.quality_original = false;
+                                v.download_progress = None;
+                            }
+                            self.set_viewer_toast(
+                                format!("Streaming original {} in VLC", item.display_name()),
+                                cx,
+                            );
+                        }
+                        Err(e) => {
+                            if let Some(v) = self.viewer.as_mut() {
+                                v.growing_server = Some(server);
+                            }
+                            self.set_viewer_toast(format!("Could not launch VLC: {e}"), cx);
+                        }
                     }
                     cx.notify();
                     return;
                 }
                 // 1) Reuse the live DASH stream proxy if the viewer already has one.
-                let existing_url = if let Some(proxy) =
-                    self.viewer.as_mut().and_then(|v| v.stream_proxy.take())
-                {
+                let existing_proxy = self
+                    .viewer
+                    .as_mut()
+                    .and_then(|v| v.stream_proxy.take());
+                if let Some(proxy) = existing_proxy {
                     let url = proxy.url();
-                    self.vlc_handoffs.push(proxy);
-                    while self.vlc_handoffs.len() > 4 {
-                        self.vlc_handoffs.remove(0);
-                    }
-                    Some(url)
-                } else {
-                    None
-                };
-                if let Some(url) = existing_url {
                     match launch_vlc(&vlc, &url, pos_ms) {
-                        Ok(()) => self.set_viewer_toast(
-                            format!("Streaming {} in VLC", item.display_name()),
-                            cx,
-                        ),
-                        Err(e) => self.set_viewer_toast(format!("Could not launch VLC: {e}"), cx),
+                        Ok(()) => {
+                            self.vlc_handoffs.push(proxy);
+                            while self.vlc_handoffs.len() > 4 {
+                                self.vlc_handoffs.remove(0);
+                            }
+                            self.set_viewer_toast(
+                                format!("Streaming {} in VLC", item.display_name()),
+                                cx,
+                            );
+                        }
+                        Err(e) => {
+                            if let Some(v) = self.viewer.as_mut() {
+                                v.stream_proxy = Some(proxy);
+                            }
+                            self.set_viewer_toast(format!("Could not launch VLC: {e}"), cx);
+                        }
                     }
                     cx.notify();
                     return;
@@ -6033,22 +6046,24 @@ impl LocalViewApp {
                 let existing_path = self
                     .viewer
                     .as_mut()
-                    .and_then(|v| v.cloud_temp_path.take())
-                    .map(|p| {
-                        self.vlc_temp_files.push(p.clone());
-                        while self.vlc_temp_files.len() > 8 {
-                            let old = self.vlc_temp_files.remove(0);
-                            let _ = std::fs::remove_file(old);
-                        }
-                        p
-                    });
+                    .and_then(|v| v.cloud_temp_path.take());
                 if let Some(path) = existing_path {
                     let target = path.to_string_lossy().to_string();
                     match launch_vlc(&vlc, &target, pos_ms) {
                         Ok(()) => {
-                            self.set_viewer_toast(format!("Opened {} in VLC", item.display_name()), cx)
+                            self.vlc_temp_files.push(path);
+                            while self.vlc_temp_files.len() > 8 {
+                                let old = self.vlc_temp_files.remove(0);
+                                let _ = std::fs::remove_file(old);
+                            }
+                            self.set_viewer_toast(format!("Opened {} in VLC", item.display_name()), cx);
                         }
-                        Err(e) => self.set_viewer_toast(format!("Could not launch VLC: {e}"), cx),
+                        Err(e) => {
+                            if let Some(v) = self.viewer.as_mut() {
+                                v.cloud_temp_path = Some(path);
+                            }
+                            self.set_viewer_toast(format!("Could not launch VLC: {e}"), cx);
+                        }
                     }
                     cx.notify();
                     return;
@@ -6120,27 +6135,33 @@ impl LocalViewApp {
                     };
                     let updated = this.update(cx, |app, cx| {
                         match result {
-                            Ok((proxy, temp, target)) => {
-                                if let Some(p) = proxy {
-                                    app.vlc_handoffs.push(p);
-                                    while app.vlc_handoffs.len() > 4 {
-                                        app.vlc_handoffs.remove(0);
+                            Ok((proxy, temp, target)) => match launch_vlc(&vlc, &target, pos_ms) {
+                                Ok(()) => {
+                                    if let Some(p) = proxy {
+                                        app.vlc_handoffs.push(p);
+                                        while app.vlc_handoffs.len() > 4 {
+                                            app.vlc_handoffs.remove(0);
+                                        }
                                     }
-                                }
-                                if let Some(p) = temp {
-                                    app.vlc_temp_files.push(p);
-                                    while app.vlc_temp_files.len() > 8 {
-                                        let old = app.vlc_temp_files.remove(0);
-                                        let _ = std::fs::remove_file(old);
+                                    if let Some(p) = temp {
+                                        app.vlc_temp_files.push(p);
+                                        while app.vlc_temp_files.len() > 8 {
+                                            let old = app.vlc_temp_files.remove(0);
+                                            let _ = std::fs::remove_file(old);
+                                        }
                                     }
+                                    app.set_viewer_toast("Opened in VLC", cx);
                                 }
-                                match launch_vlc(&vlc, &target, pos_ms) {
-                                    Ok(()) => app.set_viewer_toast("Opened in VLC", cx),
-                                    Err(e) => {
-                                        app.set_viewer_toast(format!("Could not launch VLC: {e}"), cx)
+                                Err(e) => {
+                                    // Launch failed: release proxy/temp resources
+                                    // immediately instead of retaining handoffs.
+                                    drop(proxy);
+                                    if let Some(p) = temp {
+                                        let _ = std::fs::remove_file(p);
                                     }
+                                    app.set_viewer_toast(format!("Could not launch VLC: {e}"), cx);
                                 }
-                            }
+                            },
                             Err(e) => app.set_viewer_toast(format!("VLC hand-off failed: {e}"), cx),
                         }
                         cx.notify();

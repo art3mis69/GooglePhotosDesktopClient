@@ -38,7 +38,7 @@ cp "$BIN/GooglePhotosDesktopClient" "$STAGE/usr/lib/google-photos-desktop-client
 [ -f "$BIN/lv-video" ] && cp "$BIN/lv-video" "$STAGE/usr/lib/google-photos-desktop-client/"
 cp packaging/linux/google-photos-desktop-client.desktop "$STAGE/usr/share/applications/"
 cp packaging/icon.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/google-photos-desktop-client.svg"
-cp LICENSE "$STAGE/usr/share/doc/google-photos-desktop-client/"
+cp LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt "$STAGE/usr/share/doc/google-photos-desktop-client/"
 ln -sf /usr/lib/google-photos-desktop-client/GooglePhotosDesktopClient "$STAGE/usr/bin/gphotos-desktop"
 ln -sf /usr/lib/google-photos-desktop-client/GooglePhotosDesktopClient "$STAGE/usr/bin/google-photos-desktop-client"
 
@@ -48,7 +48,7 @@ rm -rf "$PORT"
 mkdir -p "$PORT"
 cp "$BIN/GooglePhotosDesktopClient" "$PORT/"
 [ -f "$BIN/lv-video" ] && cp "$BIN/lv-video" "$PORT/"
-cp LICENSE README.md "$PORT/"
+cp LICENSE README.md THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt "$PORT/"
 printf '%s\n' "Portable mode: settings, library index and caches are stored in the data folder next to this executable." > "$PORT/portable.txt"
 tar -C "$DIST/linux-$ARCH" -czf "$DIST/google-photos-desktop-client-$VERSION-linux-$ARCH-portable.tar.gz" portable
 echo "Portable archive: $DIST/google-photos-desktop-client-$VERSION-linux-$ARCH-portable.tar.gz"

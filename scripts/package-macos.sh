@@ -31,6 +31,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/GooglePhotosDesktopClient" "$APP/Contents/MacOS/"
 [ -f "$BIN/lv-video" ] && cp "$BIN/lv-video" "$APP/Contents/MacOS/"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
+cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
+cp THIRD_PARTY_LICENSES.txt "$APP/Contents/Resources/THIRD_PARTY_LICENSES.txt"
 
 sed -e "s|@VERSION@|$VERSION|g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
 
