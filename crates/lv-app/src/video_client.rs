@@ -35,24 +35,17 @@ pub struct VideoSession {
     pub rx: async_channel::Receiver<VideoMessage>,
 }
 
-fn find_lv_video_exe() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = if cfg!(windows) {
-                dir.join("lv-video.exe")
-            } else {
-                dir.join("lv-video")
-            };
-            if sibling.exists() {
-                return sibling;
-            }
-        }
-    }
-    if cfg!(windows) {
-        PathBuf::from("lv-video.exe")
+/// Locate the helper only next to the main executable. Never fall back to
+/// PATH/cwd lookup, which could launch an attacker-controlled `lv-video`.
+fn find_lv_video_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let sibling = if cfg!(windows) {
+        dir.join("lv-video.exe")
     } else {
-        PathBuf::from("lv-video")
-    }
+        dir.join("lv-video")
+    };
+    sibling.is_file().then_some(sibling)
 }
 
 impl VideoSession {
@@ -93,7 +86,12 @@ impl VideoSession {
         max_h: u32,
         start_ms: u64,
     ) -> anyhow::Result<Self> {
-        let exe = find_lv_video_exe();
+        let exe_name = if cfg!(windows) { "lv-video.exe" } else { "lv-video" };
+        let exe = find_lv_video_exe().ok_or_else(|| {
+            anyhow::anyhow!(
+                "missing helper {exe_name} next to the application executable (build with `cargo build -p lv-video`)"
+            )
+        })?;
         let mut cmd = Command::new(&exe);
         cmd.arg(media_arg)
             .arg("--max-w")

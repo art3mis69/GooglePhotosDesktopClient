@@ -12,6 +12,8 @@ fi
 KEYCHAIN="$RUNNER_TEMP/gphotos-signing.keychain-db"
 KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
 CERT_P12="$RUNNER_TEMP/gphotos-cert.p12"
+# Always remove the decoded certificate, even if keychain import fails.
+trap 'rm -f "$CERT_P12"' EXIT
 
 echo -n "$MACOS_CERT_P12_BASE64" | base64 --decode > "$CERT_P12"
 

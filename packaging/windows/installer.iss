@@ -53,7 +53,7 @@ Name: "{autoprograms}\Google Photos Desktop Client"; Filename: "{app}\GooglePhot
 Name: "{autodesktop}\Google Photos Desktop Client"; Filename: "{app}\GooglePhotosDesktopClient.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\GooglePhotosDesktopClient.exe"; Description: "Launch Google Photos Desktop Client"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\GooglePhotosDesktopClient.exe"; Description: "Launch Google Photos Desktop Client"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 procedure AddInstallDirToUserPath();

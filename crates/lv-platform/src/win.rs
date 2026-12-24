@@ -84,12 +84,21 @@ fn hbitmap_to_bgra(hbitmap_raw: *mut core::ffi::c_void) -> Result<BitmapFrame> {
             Some(&mut bmp as *mut _ as *mut core::ffi::c_void),
         )
     };
-    if got == 0 || bmp.bmWidth <= 0 || bmp.bmHeight <= 0 {
+    if got == 0
+        || bmp.bmWidth <= 0
+        || bmp.bmHeight <= 0
+        || bmp.bmWidth > 16384
+        || bmp.bmHeight > 16384
+    {
         bail!("invalid thumbnail HBITMAP dimensions");
     }
 
     let w = bmp.bmWidth as u32;
     let h = bmp.bmHeight as u32;
+    let needed = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| anyhow::anyhow!("thumbnail dimensions overflow"))?;
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -104,7 +113,7 @@ fn hbitmap_to_bgra(hbitmap_raw: *mut core::ffi::c_void) -> Result<BitmapFrame> {
         ..Default::default()
     };
 
-    let mut bgra = vec![0u8; (w * h * 4) as usize];
+    let mut bgra = vec![0u8; needed];
     let hdc = unsafe { CreateCompatibleDC(None) };
     if hdc.is_invalid() {
         bail!("CreateCompatibleDC failed");
@@ -339,8 +348,14 @@ impl ShmFrameWriter {
 
     /// Writes a BGRA frame into shared memory and records `(width, height, seq)` in the header.
     pub fn write_frame(&mut self, width: u32, height: u32, seq: u64, bgra: &[u8]) -> Result<()> {
-        let needed = (width as usize) * (height as usize) * 4;
-        if needed > bgra.len() || SHM_HEADER_SIZE + needed > SHM_TOTAL_BYTES {
+        let needed = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| anyhow::anyhow!("frame dimensions overflow: {width}x{height}"))?;
+        let total = SHM_HEADER_SIZE
+            .checked_add(needed)
+            .ok_or_else(|| anyhow::anyhow!("frame buffer size overflow"))?;
+        if needed > bgra.len() || total > SHM_TOTAL_BYTES {
             bail!("frame buffer out of bounds: {width}x{height} ({needed} bytes)");
         }
         unsafe {
@@ -389,8 +404,16 @@ impl ShmFrameReader {
     }
 
     pub fn read_frame(&self, expected_width: u32, expected_height: u32) -> Result<BitmapFrame> {
-        let needed = (expected_width as usize) * (expected_height as usize) * 4;
-        if SHM_HEADER_SIZE + needed > SHM_TOTAL_BYTES {
+        let needed = (expected_width as usize)
+            .checked_mul(expected_height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| {
+                anyhow::anyhow!("requested frame dimensions overflow: {expected_width}x{expected_height}")
+            })?;
+        let total = SHM_HEADER_SIZE
+            .checked_add(needed)
+            .ok_or_else(|| anyhow::anyhow!("requested frame size overflow"))?;
+        if total > SHM_TOTAL_BYTES {
             bail!("requested frame too large: {expected_width}x{expected_height}");
         }
         let mut bgra = vec![0u8; needed];

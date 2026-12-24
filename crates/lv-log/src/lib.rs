@@ -25,6 +25,7 @@ pub enum Level {
     Info = 1,
     Warn = 2,
     Error = 3,
+    Off = 4,
 }
 
 impl Level {
@@ -34,6 +35,7 @@ impl Level {
             Level::Info => "INFO",
             Level::Warn => "WARN",
             Level::Error => "ERROR",
+            Level::Off => "OFF",
         }
     }
 }
@@ -57,8 +59,27 @@ fn parse_level() -> Level {
         "debug" => Level::Debug,
         "warn" | "warning" => Level::Warn,
         "error" => Level::Error,
-        "off" | "none" => Level::Error,
+        "off" | "none" => Level::Off,
         _ => Level::Info,
+    }
+}
+
+fn open_log_file(path: &Path) -> Option<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+            .ok()?;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        Some(file)
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new().create(true).append(true).open(path).ok()
     }
 }
 
@@ -69,12 +90,13 @@ pub fn init(log_dir: &Path) {
     let level = parse_level();
     let path = log_dir.join("app.log");
     let _ = std::fs::create_dir_all(&log_dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&log_dir, std::fs::Permissions::from_mode(0o700));
+    }
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .ok();
+    let file = open_log_file(&path);
     let _ = LOGGER.set(Mutex::new(Logger {
         file,
         path,
@@ -126,11 +148,7 @@ fn rotate(logger: &mut Logger) {
     let backup = logger.path.with_extension("log.1");
     let _ = std::fs::remove_file(&backup);
     let _ = std::fs::rename(&logger.path, &backup);
-    logger.file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&logger.path)
-        .ok();
+    logger.file = open_log_file(&logger.path);
     logger.size = 0;
 }
 
@@ -162,6 +180,8 @@ const SENSITIVE_KEYS: &[&str] = &[
     "oauth2_token",
     "id_token",
     "auth",
+    "authorization",
+    "proxy-authorization",
     "auth_data",
     "password",
     "passwd",
@@ -170,12 +190,24 @@ const SENSITIVE_KEYS: &[&str] = &[
     "client_secret",
     "cookie",
     "cookies",
+    "set-cookie",
     "androidid",
     "android_id",
     "deviceid",
     "device_id",
+    "device",
     "email",
     "account",
+    "sid",
+    "lsid",
+    "hsid",
+    "ssid",
+    "osid",
+    "sapisid",
+    "captcha",
+    "captcha_token",
+    "droidguard",
+    "droidguard_results",
     "sig",
     "lsig",
     "signature",
@@ -300,8 +332,8 @@ fn mask_bearer_tokens(input: &str) -> String {
     out
 }
 
-/// Mask `key=value` / `key: value` pairs for sensitive keys, plus Bearer
-/// tokens and `oauth2_…` values.
+/// Mask `key=value` / `key: value` pairs for sensitive keys (including
+/// JSON-style quoted keys), plus Bearer tokens and `oauth2_…` values.
 fn mask_key_values(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
@@ -315,29 +347,60 @@ fn mask_key_values(input: &str) -> String {
         if i > start {
             let key: String = chars[start..i].iter().collect();
             let lower = key.to_ascii_lowercase();
-            if lower == "bearer" {
+            // Support JSON-style quoted keys: "email": "x" and 'email': 'x'.
+            let mut after_key = i;
+            let mut key_quote = None;
+            if after_key < chars.len() && matches!(chars[after_key], '"' | '\'') {
+                let q = chars[after_key];
+                if start > 0 && chars[start - 1] == q {
+                    key_quote = Some(q);
+                    after_key += 1;
+                }
+            }
+            if lower == "bearer" && key_quote.is_none() {
                 out.push_str(&key);
                 let mut j = i;
-                while j < chars.len() && chars[j].is_whitespace() {
+                while j < chars.len() && chars[j].is_whitespace() && !matches!(chars[j], '\n' | '\r') {
                     j += 1;
                 }
-                if j < chars.len() {
-                    let mut k = j;
-                    while k < chars.len() && !chars[k].is_whitespace() && !matches!(chars[k], '"' | '\'' | ',' | ';') {
-                        k += 1;
+                out.push_str(&chars[i..j].iter().collect::<String>());
+                let quote = if j < chars.len() && matches!(chars[j], '"' | '\'') {
+                    let q = chars[j];
+                    out.push(q);
+                    j += 1;
+                    Some(q)
+                } else {
+                    None
+                };
+                let val_start = j;
+                while j < chars.len() {
+                    let c = chars[j];
+                    if let Some(q) = quote {
+                        if c == q || matches!(c, '\n' | '\r') {
+                            break;
+                        }
+                    } else if c.is_whitespace()
+                        || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}')
+                    {
+                        break;
                     }
-                    if k > j {
-                        out.push_str(&chars[i..j].iter().collect::<String>());
-                        out.push_str("***");
-                        i = k;
-                        continue;
+                    j += 1;
+                }
+                if j > val_start {
+                    out.push_str("***");
+                }
+                if let Some(q) = quote {
+                    if j < chars.len() && chars[j] == q {
+                        out.push(q);
+                        j += 1;
                     }
                 }
+                i = j;
                 continue;
             }
             // Look ahead for '=' or ':' with optional whitespace.
-            let mut j = i;
-            while j < chars.len() && chars[j] == ' ' {
+            let mut j = after_key;
+            while j < chars.len() && chars[j].is_whitespace() && !matches!(chars[j], '\n' | '\r') {
                 j += 1;
             }
             let sep = if j < chars.len() && (chars[j] == '=' || chars[j] == ':') {
@@ -345,50 +408,90 @@ fn mask_key_values(input: &str) -> String {
             } else {
                 None
             };
-            if let Some(sep) = sep {
-                if is_sensitive_key(&key) {
-                    out.push_str(&key);
-                    // Preserve whitespace before separator, then separator.
-                    out.push_str(&chars[i..=j].iter().collect::<String>());
-                    let mut k = j + 1;
-                    while k < chars.len() && chars[k].is_whitespace() {
-                        out.push_str(&chars[k].to_string());
-                        k += 1;
-                    }
-                    let quote = if k < chars.len() && matches!(chars[k], '"' | '\'') {
-                        let q = chars[k];
-                        out.push(q);
-                        k += 1;
-                        Some(q)
-                    } else {
-                        None
-                    };
-                    let val_start = k;
-                    while k < chars.len() {
-                        let c = chars[k];
-                        if let Some(q) = quote {
-                            if c == q {
-                                break;
-                            }
-                        } else if c.is_whitespace()
-                            || matches!(c, ',' | ';' | ')' | ']' | '}' | '&' | '"' | '\'')
-                        {
+            if sep.is_some() && is_sensitive_key(&key) {
+                out.push_str(&key);
+                if let Some(q) = key_quote {
+                    out.push(q);
+                }
+                // Preserve whitespace before separator, then separator.
+                out.push_str(&chars[after_key..=j].iter().collect::<String>());
+                let mut k = j + 1;
+                while k < chars.len() && chars[k].is_whitespace() && !matches!(chars[k], '\n' | '\r') {
+                    out.push(chars[k]);
+                    k += 1;
+                }
+                let quote = if k < chars.len() && matches!(chars[k], '"' | '\'') {
+                    let q = chars[k];
+                    out.push(q);
+                    k += 1;
+                    Some(q)
+                } else {
+                    None
+                };
+                // Header-style values: Cookie headers may contain many values,
+                // so mask to end of line. Authorization headers usually have a
+                // space between the scheme and credential ("Bearer ...",
+                // "Basic ..."), so mask up to two tokens.
+                let consume_line = quote.is_none()
+                    && sep == Some(':')
+                    && matches!(lower.as_str(), "cookie" | "set-cookie");
+                let consume_two = quote.is_none()
+                    && sep == Some(':')
+                    && matches!(lower.as_str(), "authorization" | "proxy-authorization");
+                let val_start = k;
+                while k < chars.len() {
+                    let c = chars[k];
+                    if let Some(q) = quote {
+                        if c == q || matches!(c, '\n' | '\r') {
                             break;
                         }
-                        k += 1;
+                    } else if consume_line {
+                        if matches!(c, '\n' | '\r') {
+                            break;
+                        }
+                    } else if c.is_whitespace()
+                        || matches!(c, ',' | ';' | ')' | ']' | '}' | '&' | '"' | '\'')
+                    {
+                        break;
                     }
-                    if k > val_start {
-                        out.push_str("***");
+                    k += 1;
+                }
+                let first_token: String = chars[val_start..k].iter().collect();
+                if consume_two && k > val_start && first_token != "***" {
+                    let mut t = k;
+                    while t < chars.len()
+                        && chars[t].is_whitespace()
+                        && !matches!(chars[t], '\n' | '\r')
+                    {
+                        t += 1;
                     }
-                    if let Some(q) = quote {
-                        if k < chars.len() && chars[k] == q {
-                            out.push(q);
+                    if t < chars.len() && !matches!(chars[t], '\n' | '\r') {
+                        let mut u = t;
+                        while u < chars.len()
+                            && !chars[u].is_whitespace()
+                            && !matches!(
+                                chars[u],
+                                ',' | ';' | ')' | ']' | '}' | '&' | '"' | '\''
+                            )
+                        {
+                            u += 1;
+                        }
+                        if u > t {
+                            k = u;
                         }
                     }
-                    i = k;
-                    continue;
                 }
-                let _ = sep;
+                if k > val_start {
+                    out.push_str("***");
+                }
+                if let Some(q) = quote {
+                    if k < chars.len() && chars[k] == q {
+                        out.push(q);
+                        k += 1;
+                    }
+                }
+                i = k;
+                continue;
             }
             out.push_str(&key);
             continue;
@@ -474,21 +577,58 @@ fn mask_paths(input: &str) -> String {
             }
             let start = i;
             let mut j = i;
+            // Paths can contain spaces (common for Windows user profile folders
+            // and macOS/Linux photo folders). Keep consuming until a clear
+            // delimiter rather than stopping at the first space.
             while j < chars.len() {
                 let c = chars[j];
-                if c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}' | '>') {
+                if matches!(c, '\n' | '\r' | '"' | '\'' | '<' | '>' | '|' | '`') {
                     break;
+                }
+                // A colon after the drive prefix usually ends the path in messages
+                // like "failed to open C:\...\file: access denied".
+                if c == ':' && j > start + 1 {
+                    break;
+                }
+                if c.is_whitespace() {
+                    // Stop before a following key=value field (e.g. "unix=...",
+                    // "media_key=...") so unrelated fields stay readable/masked
+                    // by their own rules.
+                    let mut k = j;
+                    while k < chars.len() && chars[k].is_whitespace() && !matches!(chars[k], '\n' | '\r') {
+                        k += 1;
+                    }
+                    let mut t = k;
+                    let mut has_eq = false;
+                    while t < chars.len()
+                        && !chars[t].is_whitespace()
+                        && !matches!(chars[t], '"' | '\'' | ',' | ';' | ')' | ']' | '}')
+                    {
+                        if chars[t] == '=' {
+                            has_eq = true;
+                            break;
+                        }
+                        t += 1;
+                    }
+                    if has_eq {
+                        break;
+                    }
                 }
                 j += 1;
             }
+            // Trim trailing punctuation/whitespace that belongs to the sentence.
+            while j > start && chars[j - 1].is_whitespace() {
+                j -= 1;
+            }
             let token: String = chars[start..j].iter().collect();
-            // Require at least one path separator beyond the prefix.
-            let looks_like_path = is_drive_path || is_unc || token[1..].contains('/');
+            let looks_like_path = is_drive_path || is_unc || token.matches('/').count() >= 2;
             if looks_like_path && token.len() > 3 {
                 out.push_str("<redacted-path>");
             } else {
                 out.push_str(&token);
             }
+            // Preserve a delimiter that ended the path (e.g. ':' or ')') for
+            // readability; the loop resumes right after the path.
             i = j;
             continue;
         }
@@ -506,7 +646,9 @@ fn mask_long_tokens(input: &str) -> String {
         let trimmed = part.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '[' | ']' | '{' | '}' | '"' | '\''));
         let suffix = &part[trimmed.len()..];
         let token = trimmed;
-        let looks_oauth = token.starts_with("oauth2_") || token.starts_with("oauth2/");
+        let looks_oauth = token.starts_with("oauth2_")
+            || token.starts_with("oauth2/")
+            || token.starts_with("aas_et/");
         let core_len = token.len();
         let token_chars_ok = token
             .chars()
@@ -573,12 +715,54 @@ mod tests {
         assert!(clean.contains("<redacted-token>"));
         assert!(clean.contains("<redacted-path>"));
         assert!(clean.contains("https://rr2---sn.googlevideo.com/<redacted>"));
-        assert!(clean.contains("Authorization: Bearer ***"));
+        assert!(clean.contains("Authorization: ***"));
+        assert!(clean.contains("media_key=***"));
         // Standalone email outside key=value form is masked too.
         assert_eq!(sanitize("contact bob@example.org"), "contact <redacted-email>");
         // Idempotent and safe for plain text.
         assert_eq!(sanitize(&clean), clean);
         assert_eq!(sanitize("playback failed: decoder error"), "playback failed: decoder error");
         assert_eq!(sanitize("version 0.1.0 (build 12)"), "version 0.1.0 (build 12)");
+    }
+
+    #[test]
+    fn masks_json_quoted_keys_and_header_values() {
+        let raw = r#"{"access_token":"jsonSecret123","Email":"carol@example.com","SESSION":"sess-value","x":"aas_et/SHORT123"}"#;
+        let clean = sanitize(raw);
+        for secret in [
+            "jsonSecret123",
+            "carol@example.com",
+            "sess-value",
+            "aas_et/SHORT123",
+        ] {
+            assert!(!clean.contains(secret), "secret leaked: {secret}\n{clean}");
+        }
+        assert!(clean.contains(r#""access_token":"***""#));
+        assert_eq!(sanitize(&clean), clean);
+
+        let header = "Authorization: Basic dXNlcjpwYXNz\ngood line";
+        let clean_header = sanitize(header);
+        assert!(!clean_header.contains("dXNlcjpwYXNz"), "{clean_header}");
+        assert!(clean_header.contains("Authorization: ***"));
+        assert!(clean_header.contains("good line"));
+        assert_eq!(sanitize(&clean_header), clean_header);
+
+        let quoted = "'refresh_token': 'abc def', ok";
+        let clean_quoted = sanitize(quoted);
+        assert!(!clean_quoted.contains("abc def"), "{clean_quoted}");
+        assert!(clean_quoted.contains("'refresh_token': '***'"));
+        assert_eq!(sanitize(&clean_quoted), clean_quoted);
+    }
+
+    #[test]
+    fn masks_paths_containing_spaces() {
+        let raw = r"failed to open C:\Users\Alice Smith\Private Videos\clip.mp4: access denied; also /home/bob/My Photos/pic.jpg: denied";
+        let clean = sanitize(raw);
+        for secret in ["Alice", "Smith", "Private Videos", "clip.mp4", "bob", "My Photos", "pic.jpg"] {
+            assert!(!clean.contains(secret), "path leaked: {secret}\n{clean}");
+        }
+        assert!(clean.contains("<redacted-path>: access denied"));
+        assert!(clean.contains("<redacted-path>: denied"));
+        assert_eq!(sanitize(&clean), clean);
     }
 }

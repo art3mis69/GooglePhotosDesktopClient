@@ -16,6 +16,42 @@ use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 use std::collections::hash_map::DefaultHasher;
 
+/// Generate a random hex token for authenticating localhost-only helper URLs
+/// (the stream proxy and growing-file server). 16 bytes = 32 hex chars.
+pub(crate) fn random_token(bytes: usize) -> Result<String> {
+    let len = bytes.clamp(8, 64);
+    let mut buf = vec![0u8; len];
+    getrandom::getrandom(&mut buf)
+        .map_err(|e| anyhow::anyhow!("failed to generate local random token: {e:?}"))?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(len * 2);
+    for b in buf {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    Ok(out)
+}
+
+/// Accept only loopback Host headers for the local helper servers. This blocks
+/// DNS-rebinding attacks where a web page resolves its own hostname to
+/// 127.0.0.1 and tries to read a local stream with the attacker's Host header.
+pub(crate) fn is_loopback_host(value: &str, port: u16) -> bool {
+    let value = value.trim();
+    if value.is_empty() || value.contains('/') || value.contains('@') {
+        return false;
+    }
+    let (host, host_port) = match value.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (value, None),
+    };
+    if let Some(p) = host_port {
+        if p != port.to_string() {
+            return false;
+        }
+    }
+    host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
+}
+
 /// A single media item returned by either the web or mobile Google Photos client.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GpItem {

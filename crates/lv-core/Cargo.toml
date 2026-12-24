@@ -8,7 +8,7 @@ license-file.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 walkdir = "2"
 chrono = { version = "0.4", features = ["serde"] }
 kamadak-exif = "0.6"

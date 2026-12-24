@@ -36,6 +36,18 @@ Do not include any of the following in a report, issue, PR, or screenshot:
 Logs written by the app (`<data dir>/logs/app.log`) are sanitized before they
 are written, but review any excerpt before sharing it.
 
+## Credential storage
+
+Account credentials (including Google Photos auth tokens) are stored in
+`settings.json` inside the app data folder. On Unix builds the app restricts the
+data directory to the owner (`0700`) and settings, database, log, and temporary
+files to owner-only permissions (`0600`). On Windows these files rely on the
+user-profile ACL.
+
+Credentials are **not encrypted at rest**. Use a protected OS account, and do
+not share, sync, or upload the app data folder or a portable-mode `data` folder
+to untrusted storage or shared computers.
+
 ## Scope
 
 In scope: the application code, CLI, local streaming proxy, packaging scripts,

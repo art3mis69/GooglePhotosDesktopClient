@@ -280,10 +280,34 @@ impl AppSettings {
     pub fn save(&self, data_dir: &Path) -> Result<()> {
         std::fs::create_dir_all(data_dir)
             .with_context(|| format!("failed to create {}", data_dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700));
+        }
         let path = Self::settings_path(data_dir);
         let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(&path, json)
-            .with_context(|| format!("failed to write {}", path.display()))?;
+        // Credentials live in settings.json; keep it owner-only on Unix.
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create(true).write(true).truncate(true).mode(0o600);
+            let mut file = opts
+                .open(&path)
+                .with_context(|| format!("failed to write {}", path.display()))?;
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+            file.write_all(json.as_bytes())
+                .with_context(|| format!("failed to write {}", path.display()))?;
+            file.flush()
+                .with_context(|| format!("failed to write {}", path.display()))?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&path, json)
+                .with_context(|| format!("failed to write {}", path.display()))?;
+        }
         Ok(())
     }
 

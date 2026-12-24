@@ -463,12 +463,93 @@ fn now_micros() -> u128 {
         .as_micros()
 }
 
-/// Fetch a URL and return the bytes, following redirects. Used for public CDN thumbnails/images.
+fn random_hex(bytes: usize) -> String {
+    let len = bytes.clamp(8, 64);
+    let mut buf = vec![0u8; len];
+    if getrandom::getrandom(&mut buf).is_err() {
+        let seed = now_micros() as u64 ^ ((std::process::id() as u64) << 32);
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = (seed.rotate_left((i as u32 * 5) % 64) as u8)
+                .wrapping_mul(31)
+                .wrapping_add(i as u8);
+        }
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(len * 2);
+    for b in buf {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn temp_file_name(prefix: &str, ext: &str) -> String {
+    format!(
+        "{prefix}{}_{}_{}.{}",
+        std::process::id(),
+        now_micros(),
+        random_hex(8),
+        ext
+    )
+}
+
+/// Create a new private temp file (O_EXCL, owner-only on Unix) and return its
+/// path. The caller later opens/truncates the existing path for writing.
+fn create_private_temp_file(dir: &Path, prefix: &str, ext: &str) -> std::io::Result<PathBuf> {
+    for _ in 0..16 {
+        let path = dir.join(temp_file_name(prefix, ext));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(file) => {
+                drop(file);
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a unique temporary file",
+    ))
+}
+
+/// Random temp path that the caller will create with `create_new` (used by
+/// GrowingFileServer::new).
+fn private_temp_path(dir: &Path, prefix: &str, ext: &str) -> PathBuf {
+    dir.join(temp_file_name(prefix, ext))
+}
+
+/// Fetch a URL and return the bytes, following redirects. Used for public CDN
+/// thumbnails (bounded in size and time to avoid memory/CPU exhaustion).
 fn fetch_url_bytes(url: &str) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
-    let resp = ureq::get(url).call()?;
+    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(30))
+        .timeout_write(std::time::Duration::from_secs(30))
+        .build();
+    let resp = agent.get(url).call()?;
+    if let Some(len) = resp
+        .header("Content-Length")
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        if len > MAX_BYTES {
+            anyhow::bail!("response is too large");
+        }
+    }
     let mut bytes = Vec::new();
-    resp.into_reader().read_to_end(&mut bytes)?;
+    resp.into_reader().take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        anyhow::bail!("response is too large");
+    }
     Ok(bytes)
 }
 
@@ -541,6 +622,35 @@ fn fetch_background_image_bytes(source: &str) -> anyhow::Result<Vec<u8>> {
 /// Mobile-API items (`thumb_needs_auth()`) need a fresh URL and bearer token,
 /// so they go through the connected client; web-API items use their public
 /// CDN URLs directly.
+/// Stream a public CDN URL directly to `dest` without buffering the whole
+/// file in memory. Used for non-authenticated web-API items.
+fn download_url_to_file(url: &str, dest: &Path) -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(60))
+        .timeout_write(std::time::Duration::from_secs(60))
+        .build();
+    let resp = agent.get(url).call()?;
+    let mut reader = resp.into_reader();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(dest)
+        .map_err(|e| anyhow::anyhow!("failed to create {}: {e}", dest.display()))?;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n])?;
+    }
+    file.flush()?;
+    Ok(())
+}
+
 fn download_cloud_to_file(
     gp: &GpItem,
     dest: &Path,
@@ -560,9 +670,7 @@ fn download_cloud_to_file(
     } else {
         gp.download_image_url()
     };
-    let bytes = fetch_url_bytes(&url)?;
-    std::fs::write(dest, &bytes)?;
-    Ok(())
+    download_url_to_file(&url, dest)
 }
 
 /// Progressive original download: streams the original file straight into the
@@ -595,7 +703,12 @@ fn download_original_progressive(
             headers: Vec::new(),
         }
     };
-    let mut req = ureq::get(&source.url).set("Accept-Encoding", "identity");
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(60))
+        .timeout_write(std::time::Duration::from_secs(60))
+        .build();
+    let mut req = agent.get(&source.url).set("Accept-Encoding", "identity");
     for (k, v) in &source.headers {
         req = req.set(k, v);
     }
@@ -610,8 +723,6 @@ fn download_original_progressive(
     let mut reader = resp.into_reader();
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
         .open(dest)
         .map_err(|e| anyhow::anyhow!("failed to create {}: {e}", dest.display()))?;
     let mut buf = vec![0u8; 256 * 1024];
@@ -3673,12 +3784,12 @@ impl LocalViewApp {
                             })
                             .filter(|e| !e.is_empty())
                             .unwrap_or_else(|| if gp.is_video { "mp4".into() } else { "jpg".into() });
-                        let temp_path = temp_root.join(format!(
-                            "localview_cloud_video_{}_{}.{}",
-                            std::process::id(),
-                            now_micros(),
-                            ext
-                        ));
+                        let temp_path = create_private_temp_file(
+                            &temp_root,
+                            "localview_cloud_video_",
+                            &ext,
+                        )
+                        .map_err(|e| anyhow::anyhow!("could not create temp video file: {e}"))?;
                         match download_cloud_to_file(&gp, &temp_path, &client) {
                             Ok(()) => Ok(CloudVideoStart::Temp { path: temp_path }),
                             Err(e) => {
@@ -3837,11 +3948,8 @@ impl LocalViewApp {
             cx.spawn(async move |this, cx| {
                 let result = cx
                     .background_spawn(async move {
-                        let temp_path = temp_root.join(format!(
-                            "localview_cloud_{}_{}.jpg",
-                            std::process::id(),
-                            now_micros()
-                        ));
+                        let temp_path = create_private_temp_file(&temp_root, "localview_cloud_", "jpg")
+                            .map_err(|e| anyhow::anyhow!("could not create temp image file: {e}"))?;
                         match download_cloud_to_file(&gp, &temp_path, &client) {
                             Ok(()) => anyhow::Ok(temp_path),
                             Err(e) => {
@@ -5273,12 +5381,11 @@ impl LocalViewApp {
             })
             .filter(|e| !e.is_empty())
             .unwrap_or_else(|| "mp4".to_string());
-        let path = self.temp_dir().join(format!(
-            "localview_cloud_original_{}_{}.{}",
-            std::process::id(),
-            now_micros(),
-            orig_ext
-        ));
+        let path = private_temp_path(
+            &self.temp_dir(),
+            "localview_cloud_original_",
+            &orig_ext,
+        );
         let server = match GrowingFileServer::new(path.clone(), total_hint) {
             Ok(s) => s,
             Err(e) => {

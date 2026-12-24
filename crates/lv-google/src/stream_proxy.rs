@@ -1,7 +1,9 @@
 //! Local HTTP proxy that makes Google Photos mobile videos streamable.
 //!
 //! Two modes are supported, both exposing a seekable
-//! `http://127.0.0.1:PORT/video.mp4` URL served from a growing temporary file:
+//! `http://127.0.0.1:PORT/v/{random-token}.mp4` URL served from a growing
+//! temporary file. The random path token and loopback Host-header check keep
+//! other local processes and web pages from reading the stream:
 //!
 //! 1. [`StreamProxy::start`] — one sequential authenticated GET of a prepared
 //!    download URL. The prepared URL ignores `Range`, so playback can only
@@ -89,6 +91,7 @@ struct Shared {
 pub struct StreamProxy {
     shared: Arc<Shared>,
     port: u16,
+    url_path: String,
     temp_path: PathBuf,
     listener_thread: Option<JoinHandle<()>>,
     download_thread: Option<JoinHandle<()>>,
@@ -345,15 +348,18 @@ impl StreamProxy {
         listener
             .set_nonblocking(true)
             .context("failed to configure stream proxy listener")?;
+        let url_path = format!("/v/{}.mp4", crate::random_token(16)?);
         let acc_shared = Arc::clone(&shared);
         let acc_path = temp_path.clone();
+        let expected_path: Arc<str> = Arc::from(url_path.as_str());
         let listener_thread = thread::Builder::new()
             .name("lv-stream-http".into())
-            .spawn(move || accept_loop(listener, acc_shared, acc_path))
+            .spawn(move || accept_loop(listener, acc_shared, acc_path, expected_path, port))
             .context("failed to spawn stream proxy listener")?;
         Ok(Self {
             shared,
             port,
+            url_path,
             temp_path,
             listener_thread: Some(listener_thread),
             download_thread: Some(download_thread),
@@ -364,7 +370,7 @@ impl StreamProxy {
 
     /// Local URL to hand to the video player.
     pub fn url(&self) -> String {
-        format!("http://127.0.0.1:{}/video.mp4", self.port)
+        format!("http://127.0.0.1:{}{}", self.port, self.url_path)
     }
 
     /// Resolution of the video rendition being served (DASH mode only; 0x0
@@ -432,7 +438,6 @@ impl Drop for StreamProxy {
 fn setup_shared(temp_dir: Option<&Path>) -> Result<(Arc<Shared>, PathBuf)> {
     let id = std::process::id();
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = match temp_dir {
         Some(dir) => {
             std::fs::create_dir_all(dir)
@@ -441,13 +446,30 @@ fn setup_shared(temp_dir: Option<&Path>) -> Result<(Arc<Shared>, PathBuf)> {
         }
         None => std::env::temp_dir(),
     };
-    let temp_path = dir.join(format!("lv_stream_{id}_{n}.mp4"));
-    OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&temp_path)
-        .with_context(|| format!("failed to create {}", temp_path.display()))?;
+    // Create the temp file with O_EXCL and owner-only permissions on Unix so a
+    // local attacker cannot pre-create a symlink or read the private stream.
+    let (temp_path, _file) = (0..16)
+        .find_map(|_| {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let token = crate::random_token(8).ok()?;
+            let path = dir.join(format!("lv_stream_{id}_{n}_{token}.mp4"));
+            let mut opts = OpenOptions::new();
+            opts.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            match opts.open(&path) {
+                Ok(f) => Some(Ok((path, f))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(e) => Some(Err(e).with_context(|| {
+                    format!("failed to create {}", path.display())
+                })),
+            }
+        })
+        .transpose()?
+        .ok_or_else(|| anyhow::anyhow!("failed to create unique temp stream file"))?;
     let shared = Arc::new(Shared {
         progress: Mutex::new(Progress::default()),
         cond: Condvar::new(),
@@ -1801,20 +1823,54 @@ fn dash_download_loop(
 // HTTP range server
 // ---------------------------------------------------------------------------
 
-fn accept_loop(listener: TcpListener, shared: Arc<Shared>, path: PathBuf) {
+struct ActiveConnectionGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn simple_response(stream: &mut TcpStream, status: &str) {
+    let _ = stream.write_all(
+        format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n")
+            .as_bytes(),
+    );
+}
+
+fn accept_loop(
+    listener: TcpListener,
+    shared: Arc<Shared>,
+    path: PathBuf,
+    expected_path: Arc<str>,
+    port: u16,
+) {
+    const MAX_CONNECTIONS: usize = 64;
+    let active = Arc::new(AtomicUsize::new(0));
     loop {
         if shared.stop.load(Ordering::SeqCst) {
             return;
         }
         match listener.accept() {
             Ok((stream, _addr)) => {
+                if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    drop(stream);
+                    continue;
+                }
+                active.fetch_add(1, Ordering::SeqCst);
                 let sh = Arc::clone(&shared);
                 let p = path.clone();
-                let _ = thread::Builder::new()
+                let ep = Arc::clone(&expected_path);
+                let active_for_thread = Arc::clone(&active);
+                let spawned = thread::Builder::new()
                     .name("lv-stream-conn".into())
                     .spawn(move || {
-                        let _ = handle_connection(stream, &sh, &p);
+                        let _guard = ActiveConnectionGuard(active_for_thread);
+                        let _ = handle_connection(stream, &sh, &p, &ep, port);
                     });
+                if spawned.is_err() {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 // Media Foundation opens a fresh loopback connection for each
@@ -1931,19 +1987,42 @@ fn parse_range(value: &str, total: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
-fn handle_connection(mut stream: TcpStream, shared: &Shared, path: &std::path::Path) -> Result<()> {
+fn handle_connection(
+    mut stream: TcpStream,
+    shared: &Shared,
+    path: &std::path::Path,
+    expected_path: &str,
+    port: u16,
+) -> Result<()> {
     // On Windows, sockets accepted from a non-blocking listener inherit the
     // non-blocking flag; writes would fail with `WouldBlock` instead of
     // waiting for the client to drain the buffer.
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let Some((request_line, headers)) = read_request(&mut stream) else {
         return Ok(());
     };
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
-    let _target = parts.next().unwrap_or("/");
+    let target = parts.next().unwrap_or("");
     let is_head = method.eq_ignore_ascii_case("HEAD");
+    let is_get = method.eq_ignore_ascii_case("GET");
+    if !(is_get || is_head) {
+        simple_response(&mut stream, "405 Method Not Allowed");
+        return Ok(());
+    }
+    if target != expected_path {
+        simple_response(&mut stream, "404 Not Found");
+        return Ok(());
+    }
+    let host_ok = headers
+        .iter()
+        .any(|(k, v)| k == "host" && crate::is_loopback_host(v, port));
+    if !host_ok {
+        simple_response(&mut stream, "403 Forbidden");
+        return Ok(());
+    }
     let debug = std::env::var_os("LV_STREAM_DEBUG").is_some();
     let started = std::time::Instant::now();
     if debug {
@@ -1990,7 +2069,7 @@ fn handle_connection(mut stream: TcpStream, shared: &Shared, path: &std::path::P
 
     let len = end - start + 1;
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nContent-Range: bytes {start}-{end}/{total}\r\n\r\n"
+        "HTTP/1.1 {status}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nContent-Range: bytes {start}-{end}/{total}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
     );
     stream
         .write_all(header.as_bytes())
@@ -2407,6 +2486,18 @@ mod tests {
         // timescale preserved, duration zeroed
         assert_eq!(u32::from_be_bytes(mdhd[20..24].try_into().unwrap()), 24000);
         assert_eq!(u32::from_be_bytes(mdhd[24..28].try_into().unwrap()), 0);
+    }
+
+    #[test]
+    fn local_helper_host_check_rejects_dns_rebinding_headers() {
+        assert!(crate::is_loopback_host("127.0.0.1:1234", 1234));
+        assert!(crate::is_loopback_host("localhost:1234", 1234));
+        assert!(crate::is_loopback_host("127.0.0.1", 1234));
+        assert!(!crate::is_loopback_host("127.0.0.1:9999", 1234));
+        assert!(!crate::is_loopback_host("evil.example:1234", 1234));
+        assert!(!crate::is_loopback_host("127.0.0.1.evil.example:1234", 1234));
+        assert!(!crate::is_loopback_host("user@127.0.0.1:1234", 1234));
+        assert!(!crate::is_loopback_host("", 1234));
     }
 
     #[test]

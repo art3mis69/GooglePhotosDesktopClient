@@ -15,7 +15,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -146,12 +146,19 @@ impl GrowingFileServer {
         listener
             .set_nonblocking(true)
             .context("growing-file set_nonblocking failed")?;
-        OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&path)
-            .with_context(|| format!("failed to create growing file {}", path.display()))?;
+        // O_EXCL + owner-only permissions (Unix) prevents symlink/pre-creation
+        // attacks and other local users reading the private temp file.
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        drop(
+            opts.open(&path)
+                .with_context(|| format!("failed to create growing file {}", path.display()))?,
+        );
 
         let inner = Arc::new(Inner {
             state: Mutex::new(State {
@@ -164,19 +171,50 @@ impl GrowingFileServer {
             stop: AtomicBool::new(false),
         });
 
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "mp4".to_string());
+        let token = crate::random_token(16)?;
+        let url_path = format!("/s/{token}.{ext}");
+        let expected_path: Arc<str> = Arc::from(url_path.as_str());
         let accept_inner = inner.clone();
         let accept_path = path.clone();
         let accept = thread::spawn(move || {
+            const MAX_CONNECTIONS: usize = 64;
+            let active = Arc::new(AtomicUsize::new(0));
             while !accept_inner.stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                            drop(stream);
+                            continue;
+                        }
+                        active.fetch_add(1, Ordering::SeqCst);
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_nodelay(true);
                         let inner = accept_inner.clone();
                         let file_path = accept_path.clone();
-                        thread::spawn(move || {
-                            let _ = serve_connection(stream, &file_path, &inner);
-                        });
+                        let ep = Arc::clone(&expected_path);
+                        let active_for_thread = Arc::clone(&active);
+                        let active_on_fail = Arc::clone(&active);
+                        let spawned = thread::Builder::new()
+                            .name("lv-growing-conn".into())
+                            .spawn(move || {
+                                struct Guard(Arc<AtomicUsize>);
+                                impl Drop for Guard {
+                                    fn drop(&mut self) {
+                                        self.0.fetch_sub(1, Ordering::SeqCst);
+                                    }
+                                }
+                                let _guard = Guard(active_for_thread);
+                                let _ = serve_connection(stream, &file_path, &inner, &ep, port);
+                            });
+                        if spawned.is_err() {
+                            active_on_fail.fetch_sub(1, Ordering::SeqCst);
+                        }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -186,16 +224,10 @@ impl GrowingFileServer {
             }
         });
 
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "mp4".to_string());
         Ok(Self {
             inner,
             path,
-            url: format!("http://127.0.0.1:{port}/stream.{ext}"),
+            url: format!("http://127.0.0.1:{port}{url_path}"),
             accept: Some(accept),
         })
     }
@@ -278,8 +310,15 @@ fn parse_range(header: &str, total: u64) -> Option<(u64, u64)> {
     }
 }
 
-fn serve_connection(mut stream: TcpStream, path: &Path, inner: &Arc<Inner>) -> std::io::Result<()> {
+fn serve_connection(
+    mut stream: TcpStream,
+    path: &Path,
+    inner: &Arc<Inner>,
+    expected_path: &str,
+    port: u16,
+) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let mut req = Vec::with_capacity(1024);
     let mut byte = [0u8; 1];
     while req.len() < 16 * 1024 {
@@ -299,17 +338,30 @@ fn serve_connection(mut stream: TcpStream, path: &Path, inner: &Arc<Inner>) -> s
     };
     let mut first_parts = first.split_whitespace();
     let method = first_parts.next().unwrap_or("");
+    let target = first_parts.next().unwrap_or("");
     if method != "GET" && method != "HEAD" {
-        stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n")?;
+        stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+        return Ok(());
+    }
+    if target != expected_path {
+        stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
         return Ok(());
     }
     let mut range_header: Option<String> = None;
+    let mut host_ok = false;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("range") {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("range") {
                 range_header = Some(v.trim().to_string());
+            } else if key.eq_ignore_ascii_case("host") {
+                host_ok = crate::is_loopback_host(v, port);
             }
         }
+    }
+    if !host_ok {
+        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+        return Ok(());
     }
 
     let mut total = wait_for_total(inner);
@@ -351,11 +403,11 @@ fn serve_connection(mut stream: TcpStream, path: &Path, inner: &Arc<Inner>) -> s
     };
     let header = if partial {
         format!(
-            "HTTP/1.1 206 Partial Content\r\nContent-Type: {content_type}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {content_type}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {content_len}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         )
     } else {
         format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nAccept-Ranges: bytes\r\nContent-Length: {content_len}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         )
     };
     stream.write_all(header.as_bytes())?;
@@ -466,6 +518,8 @@ mod tests {
         handle.set_downloaded(5);
 
         let url = server.url();
+        assert!(url.starts_with("http://127.0.0.1:"));
+        assert!(url.contains("/s/"), "stream URL should contain a random token path: {url}");
         let client = reqwest::blocking::Client::builder().build().unwrap();
 
         // Suffix/partial range inside the downloaded prefix.

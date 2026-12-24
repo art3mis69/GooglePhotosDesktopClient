@@ -107,6 +107,32 @@ fn parse_auth_response_body(body: &str) -> HashMap<String, String> {
         .collect()
 }
 
+/// Build a safe diagnostic summary of a Google auth error response without
+/// echoing raw tokens, identifiers, e-mails or arbitrary response bodies.
+fn safe_auth_error_summary(fields: &HashMap<String, String>, body_len: usize) -> String {
+    if fields.is_empty() {
+        return format!("Response: {body_len} bytes (not a key=value response; body hidden)");
+    }
+    let details: Vec<String> = ["Error", "ErrorSub", "Info", "Status"]
+        .iter()
+        .filter_map(|k| {
+            fields.get(*k).map(|v| {
+                let value: String = v.chars().take(80).collect();
+                format!("{k}={}", lv_log::sanitize(&value))
+            })
+        })
+        .collect();
+    if details.is_empty() {
+        let keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+        format!(
+            "Response fields: {} (values hidden)",
+            if keys.is_empty() { "none".to_string() } else { keys.join(", ") }
+        )
+    } else {
+        format!("Response: {}", details.join(", "))
+    }
+}
+
 /// Exchange any credential with the Android Google auth endpoint.
 /// Returns `(bearer_token, expiry_unix_secs)`.
 fn exchange_for_bearer(client: &Client, form: &[(&str, &str)]) -> Result<(String, u64)> {
@@ -134,11 +160,12 @@ fn exchange_for_bearer(client: &Client, form: &[(&str, &str)]) -> Result<(String
 
     if !status.is_success() {
         lv_log::warn("api", &format!("auth endpoint returned HTTP {status}"));
+        let fields = parse_auth_response_body(&body);
+        let summary = safe_auth_error_summary(&fields, body.len());
         bail!(
             "auth endpoint returned HTTP {status}.\n\
-             Response: {}\n\n\
-             If the token is expired, re-export it from gotohp.",
-            body.chars().take(400).collect::<String>()
+             {summary}\n\n\
+             If the token is expired, re-export it from gotohp."
         );
     }
 
@@ -150,24 +177,10 @@ fn exchange_for_bearer(client: &Client, form: &[(&str, &str)]) -> Result<(String
         .with_context(|| {
             // Surface Google's actual error (e.g. Error=BadAuthentication) instead of a generic message.
             // Never echo token-like values (SID/LSID/Auth/Token) into logs.
-            let summary = if fields.is_empty() {
-                format!("raw response ({} bytes, not key=value)", body.len())
-            } else {
-                fields
-                    .iter()
-                    .map(|(k, v)| {
-                        if k == "Error" || k == "ErrorSub" || k == "Info" || k == "Status" {
-                            format!("{k}={}", v.chars().take(80).collect::<String>())
-                        } else {
-                            format!("{k}=<{} chars>", v.len())
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
+            let summary = safe_auth_error_summary(&fields, body.len());
             format!(
                 "auth response missing 'Auth' field.\n\
-                 Response fields:\n{summary}\n\n\
+                 {summary}\n\n\
                  If the token is expired, re-export it from gotohp."
             )
         })?;
