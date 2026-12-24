@@ -39,6 +39,12 @@ const CHUNK_SIZE: usize = 64 * 1024;
 const DASH_PREFETCH: usize = 4;
 /// Parallel requests used to discover segment sizes of non-range renditions.
 const SQ_PROBE_WORKERS: usize = 6;
+/// Maximum size of one single-file segment that a probe may buffer in memory.
+const SQ_PROBE_MAX_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum total size of probe bodies cached for one DASH playback session.
+const SQ_CACHE_MAX_BYTES: usize = 192 * 1024 * 1024;
+
+type SqBodyCache = Mutex<(std::collections::HashMap<String, bytes::Bytes>, usize)>;
 
 #[derive(Default)]
 struct Progress {
@@ -84,6 +90,7 @@ struct Shared {
     progress: Mutex<Progress>,
     cond: Condvar,
     stop: AtomicBool,
+    connections: AtomicUsize,
 }
 
 /// A running local streaming proxy. Drop it to stop the download and remove the
@@ -289,10 +296,14 @@ impl StreamProxy {
         }
 
         let client = segment_client()?;
+        // Probe bodies are owned by this playback session, so a failed start
+        // or closed proxy releases them immediately instead of retaining a
+        // process-wide cache.
+        let sq_cache: Arc<SqBodyCache> = Arc::new(Mutex::new((std::collections::HashMap::new(), 0)));
         // Resolve segment sizes first (non-range "sq" renditions need a probe).
-        let video_lens = resolve_seg_lens(&client, video)?;
+        let video_lens = resolve_seg_lens(&client, video, &sq_cache)?;
         let audio_lens = match audio {
-            Some(a) => Some(resolve_seg_lens(&client, a)?),
+            Some(a) => Some(resolve_seg_lens(&client, a, &sq_cache)?),
             None => None,
         };
 
@@ -347,10 +358,11 @@ impl StreamProxy {
         }
         let dl_shared = Arc::clone(&shared);
         let dl_path = temp_path.clone();
+        let dl_cache = Arc::clone(&sq_cache);
         let download_thread = thread::Builder::new()
             .name("lv-dash-dl".into())
             .spawn(move || {
-                let result = dash_download_loop(&dl_shared, &dl_path, &chunks, &bounds);
+                let result = dash_download_loop(&dl_shared, &dl_path, &chunks, &bounds, dl_cache);
                 finish_download(&dl_shared, result);
             })
             .context("failed to spawn DASH downloader")?;
@@ -400,7 +412,6 @@ impl StreamProxy {
                 return Err(e).context("failed to spawn stream proxy listener");
             }
         };
-        ACTIVE_PROXIES.fetch_add(1, Ordering::SeqCst);
         Ok(Self {
             shared,
             port,
@@ -458,7 +469,9 @@ impl StreamProxy {
         let listener = self.listener_thread.take();
         let downloader = self.download_thread.take();
         let path = self.temp_path.clone();
-        let _ = thread::Builder::new()
+        let fallback_path = self.temp_path.clone();
+        let cleanup_shared = Arc::clone(&self.shared);
+        let spawned = thread::Builder::new()
             .name("lv-stream-cleanup".into())
             .spawn(move || {
                 if let Some(t) = listener {
@@ -467,11 +480,24 @@ impl StreamProxy {
                 if let Some(t) = downloader {
                     let _ = t.join();
                 }
-                if ACTIVE_PROXIES.fetch_sub(1, Ordering::SeqCst) == 1 {
-                    sq_cache_clear();
-                }
+                wait_for_connections(&cleanup_shared, Duration::from_secs(2));
                 remove_temp_with_retry(&path);
             });
+        if spawned.is_err() {
+            remove_temp_with_retry(&fallback_path);
+        }
+    }
+}
+
+/// Wait briefly for in-flight local HTTP handlers to release the temp file
+/// before trying to delete it. Handlers observe `stop` and exit promptly.
+fn wait_for_connections(shared: &Shared, timeout: Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    while shared.connections.load(Ordering::SeqCst) != 0 {
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -554,6 +580,7 @@ fn setup_shared(temp_dir: Option<&Path>) -> Result<(Arc<Shared>, PathBuf)> {
         progress: Mutex::new(Progress::default()),
         cond: Condvar::new(),
         stop: AtomicBool::new(false),
+        connections: AtomicUsize::new(0),
     });
     Ok((shared, temp_path))
 }
@@ -1108,14 +1135,18 @@ fn build_chunk_plan(
 /// process-wide cache so the streaming downloader serves them from memory
 /// instead of fetching them a second time. A handful of keep-alive workers are
 /// used (more parallel connections make Googlevideo answer 401).
-fn resolve_seg_lens(client: &reqwest::blocking::Client, rep: &DashRep) -> Result<Vec<u64>> {
+fn resolve_seg_lens(
+    client: &reqwest::blocking::Client,
+    rep: &DashRep,
+    cache: &SqBodyCache,
+) -> Result<Vec<u64>> {
     if rep.range_addressed {
         return Ok(rep.seg_lens.clone());
     }
     let n = rep.seg_urls.len();
     let out: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
     for (i, url) in rep.seg_urls.iter().enumerate() {
-        if let Some(body) = sq_cache_get(url) {
+        if let Some(body) = sq_cache_get(cache, url) {
             out[i].store(body.len() as u64, Ordering::Relaxed);
         }
     }
@@ -1135,9 +1166,14 @@ fn resolve_seg_lens(client: &reqwest::blocking::Client, rep: &DashRep) -> Result
                     if out[idx].load(Ordering::Relaxed) != 0 {
                         continue;
                     }
-                    if let Ok(body) = fetch_segment_body(client, &rep.seg_urls[idx], 3) {
+                    if let Ok(body) = fetch_segment_body_limited(
+                        client,
+                        &rep.seg_urls[idx],
+                        3,
+                        SQ_PROBE_MAX_SEGMENT_BYTES,
+                    ) {
                         out[idx].store(body.len() as u64, Ordering::Relaxed);
-                        sq_cache_put(&rep.seg_urls[idx], body);
+                        sq_cache_put(cache, &rep.seg_urls[idx], body);
                     }
                 });
             }
@@ -1145,9 +1181,14 @@ fn resolve_seg_lens(client: &reqwest::blocking::Client, rep: &DashRep) -> Result
         // Second pass: retry any missing segment sequentially (gentler on rate limits).
         for i in 0..n {
             if out[i].load(Ordering::Relaxed) == 0 {
-                if let Ok(body) = fetch_segment_body(client, &rep.seg_urls[i], 4) {
+                if let Ok(body) = fetch_segment_body_limited(
+                    client,
+                    &rep.seg_urls[i],
+                    4,
+                    SQ_PROBE_MAX_SEGMENT_BYTES,
+                ) {
                     out[i].store(body.len() as u64, Ordering::Relaxed);
-                    sq_cache_put(&rep.seg_urls[i], body);
+                    sq_cache_put(cache, &rep.seg_urls[i], body);
                 }
             }
         }
@@ -1177,11 +1218,12 @@ fn resolve_seg_lens(client: &reqwest::blocking::Client, rep: &DashRep) -> Result
     Ok(lens)
 }
 
-/// Download one single-file segment completely; its byte length is the segment size.
-fn fetch_segment_body(
+/// Download one single-file segment completely, with a hard memory limit.
+fn fetch_segment_body_limited(
     client: &reqwest::blocking::Client,
     url: &str,
     attempts: usize,
+    max_bytes: u64,
 ) -> Result<bytes::Bytes> {
     crate::validate_google_url(url).context("refusing untrusted segment URL")?;
     let mut last_err: Option<anyhow::Error> = None;
@@ -1190,9 +1232,31 @@ fn fetch_segment_body(
             Ok(resp) => {
                 let status = resp.status();
                 if status.is_success() {
-                    match resp.bytes() {
-                        Ok(b) if !b.is_empty() => return Ok(b),
-                        Ok(_) => last_err = Some(anyhow::anyhow!("empty segment body")),
+                    if let Some(len) = resp.content_length() {
+                        if len > max_bytes {
+                            last_err = Some(anyhow::anyhow!(
+                                "segment is too large to probe ({len} bytes, limit {max_bytes})"
+                            ));
+                            if attempt + 1 < attempts.max(1) {
+                                thread::sleep(Duration::from_millis(150 * (attempt as u64 + 1)));
+                            }
+                            continue;
+                        }
+                    }
+                    let mut body = Vec::new();
+                    match resp
+                        .take(max_bytes.saturating_add(1))
+                        .read_to_end(&mut body)
+                    {
+                        Ok(_) if body.len() as u64 > max_bytes => {
+                            last_err = Some(anyhow::anyhow!(
+                                "segment exceeds probe limit of {max_bytes} bytes"
+                            ));
+                        }
+                        Ok(_) if body.is_empty() => {
+                            last_err = Some(anyhow::anyhow!("empty segment body"));
+                        }
+                        Ok(_) => return Ok(bytes::Bytes::from(body)),
                         Err(e) => last_err = Some(anyhow::anyhow!("body read failed: {e}")),
                     }
                 } else {
@@ -1208,33 +1272,17 @@ fn fetch_segment_body(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("segment fetch failed")))
 }
 
-/// Cache of already-downloaded single-file segments (URL -> bytes).
-type SqBodyCache = Mutex<(std::collections::HashMap<String, bytes::Bytes>, usize)>;
-
-const SQ_CACHE_MAX_BYTES: usize = 192 * 1024 * 1024;
-static ACTIVE_PROXIES: AtomicUsize = AtomicUsize::new(0);
-
-fn sq_cache_clear() {
-    if let Ok(mut guard) = sq_body_cache().lock() {
-        guard.0.clear();
-        guard.1 = 0;
-    }
-}
-
-fn sq_body_cache() -> &'static SqBodyCache {
-    static CACHE: std::sync::OnceLock<SqBodyCache> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new((std::collections::HashMap::new(), 0)))
-}
-
-fn sq_cache_get(url: &str) -> Option<bytes::Bytes> {
-    sq_body_cache()
+/// Cache of already-downloaded single-file segments (URL -> bytes), scoped to
+/// a single DASH playback session.
+fn sq_cache_get(cache: &SqBodyCache, url: &str) -> Option<bytes::Bytes> {
+    cache
         .lock()
         .ok()
         .and_then(|guard| guard.0.get(url).cloned())
 }
 
-fn sq_cache_put(url: &str, body: bytes::Bytes) {
-    if let Ok(mut guard) = sq_body_cache().lock() {
+fn sq_cache_put(cache: &SqBodyCache, url: &str, body: bytes::Bytes) {
+    if let Ok(mut guard) = cache.lock() {
         if body.len() > SQ_CACHE_MAX_BYTES {
             return;
         }
@@ -1789,6 +1837,7 @@ fn dash_download_loop(
     path: &std::path::Path,
     chunks: &[Chunk],
     bounds: &[(u64, u64)],
+    sq_cache: Arc<SqBodyCache>,
 ) -> Result<()> {
     let debug = std::env::var_os("LV_STREAM_DEBUG").is_some();
     let client = segment_client()?;
@@ -1807,6 +1856,7 @@ fn dash_download_loop(
         let url = chunks[idx].url.clone();
         let c = client.clone();
         let t = tx.clone();
+        let cache = Arc::clone(&sq_cache);
         *in_flight += 1;
         let spawned = thread::Builder::new()
             .name("lv-dash-fetch".into())
@@ -1814,7 +1864,7 @@ fn dash_download_loop(
                 let t0 = std::time::Instant::now();
                 // Single-file segments were already downloaded while resolving
                 // their sizes; serve them from the cache instead of re-fetching.
-                let res = match sq_cache_get(&url) {
+                let res = match sq_cache_get(&cache, &url) {
                     Some(body) => Ok(body.to_vec()),
                     None => fetch_bytes(&c, &url, 4),
                 };
@@ -1944,11 +1994,11 @@ fn dash_download_loop(
 // HTTP range server
 // ---------------------------------------------------------------------------
 
-struct ActiveConnectionGuard(Arc<AtomicUsize>);
+struct ActiveConnectionGuard(Arc<Shared>);
 
 impl Drop for ActiveConnectionGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.connections.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -1967,30 +2017,29 @@ fn accept_loop(
     port: u16,
 ) {
     const MAX_CONNECTIONS: usize = 64;
-    let active = Arc::new(AtomicUsize::new(0));
     loop {
         if shared.stop.load(Ordering::SeqCst) {
             return;
         }
         match listener.accept() {
             Ok((stream, _addr)) => {
-                if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                if shared.connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
                     drop(stream);
                     continue;
                 }
-                active.fetch_add(1, Ordering::SeqCst);
+                shared.connections.fetch_add(1, Ordering::SeqCst);
                 let sh = Arc::clone(&shared);
+                let guard_shared = Arc::clone(&shared);
                 let p = path.clone();
                 let ep = Arc::clone(&expected_path);
-                let active_for_thread = Arc::clone(&active);
                 let spawned = thread::Builder::new()
                     .name("lv-stream-conn".into())
                     .spawn(move || {
-                        let _guard = ActiveConnectionGuard(active_for_thread);
+                        let _guard = ActiveConnectionGuard(guard_shared);
                         let _ = handle_connection(stream, &sh, &p, &ep, port);
                     });
                 if spawned.is_err() {
-                    active.fetch_sub(1, Ordering::SeqCst);
+                    shared.connections.fetch_sub(1, Ordering::SeqCst);
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {

@@ -165,6 +165,12 @@ fn default_background_source() -> String {
     "bing-daily".to_string()
 }
 
+/// Comparison key for folder-root overlap checks. Canonicalizing resolves
+/// symlinks/case when the path exists; otherwise fall back to the raw path.
+fn folder_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -292,11 +298,14 @@ impl AppSettings {
                 return Self::default();
             }
         };
-        let needs_migration = settings.has_plaintext_credentials()
+        let mut needs_migration = settings.has_plaintext_credentials()
             || !settings.google_auth_data.trim().is_empty()
             || !settings.google_cookies_path.trim().is_empty();
         settings.decrypt_credentials(data_dir);
         settings.migrate();
+        if settings.normalize_folders() {
+            needs_migration = true;
+        }
         if needs_migration {
             // Persist the encrypted/migrated form immediately so legacy
             // plaintext credentials do not remain on disk.
@@ -430,11 +439,40 @@ impl AppSettings {
     }
 
     pub fn add_folder(&mut self, folder: PathBuf) -> bool {
-        if self.folders.iter().any(|f| f == &folder) {
+        let new_key = folder_key(&folder);
+        // Reject folders already covered by an existing root (including
+        // nested duplicates) so scans never overlap and fight over ownership.
+        if self
+            .folders
+            .iter()
+            .any(|f| new_key.starts_with(folder_key(f)))
+        {
             return false;
         }
+        // If the new root contains existing child roots, the parent covers
+        // them; drop the nested entries to keep folder roots disjoint.
+        self.folders
+            .retain(|f| !folder_key(f).starts_with(&new_key));
         self.folders.push(folder);
         true
+    }
+
+    /// Collapse overlapping folder roots, keeping the broadest root. Returns
+    /// true when the list changed.
+    fn normalize_folders(&mut self) -> bool {
+        let original = self.folders.clone();
+        let mut normalized: Vec<PathBuf> = Vec::new();
+        for folder in original.iter().cloned() {
+            let key = folder_key(&folder);
+            if normalized.iter().any(|f| key.starts_with(folder_key(f))) {
+                continue;
+            }
+            normalized.retain(|f| !folder_key(f).starts_with(&key));
+            normalized.push(folder);
+        }
+        let changed = normalized != self.folders;
+        self.folders = normalized;
+        changed
     }
 
     /// Add a Google account or update the credential of an existing one
@@ -792,6 +830,24 @@ mod tests {
             AppSettings::load(dir.path()).background_url,
             "https://example.com/wall.jpg"
         );
+    }
+
+    #[test]
+    fn folder_roots_stay_disjoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("pics");
+        let child = parent.join("sub");
+        std::fs::create_dir_all(&child).unwrap();
+
+        let mut s = AppSettings::default();
+        assert!(s.add_folder(parent.clone()));
+        assert!(!s.add_folder(parent.clone()));
+        assert!(!s.add_folder(child.clone()), "nested child must be rejected");
+
+        let mut s2 = AppSettings::default();
+        assert!(s2.add_folder(child.clone()));
+        assert!(s2.add_folder(parent.clone()));
+        assert_eq!(s2.folders, vec![parent]);
     }
 
     #[test]

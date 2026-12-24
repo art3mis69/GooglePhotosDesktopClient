@@ -345,6 +345,24 @@ fn fetch_prepared_download_url(client: &Client, bearer: &str, media_key: &str) -
     })
 }
 
+fn resolve_mobile_download_url(
+    prepare_client: &Client,
+    bearer: &str,
+    media_key: &str,
+    fallback_url: &str,
+) -> Result<String> {
+    match fetch_prepared_download_url(prepare_client, bearer, media_key) {
+        Ok(u) => Ok(u),
+        Err(e) if !fallback_url.is_empty() => {
+            lv_log::warn("api", &format!("prepare-download failed; using fallback URL: {e}"));
+            Ok(crate::validate_google_url(fallback_url)
+                .context("fallback download URL is not a trusted Google HTTPS URL")?
+                .to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Authenticated GET (bearer + photos UA). Prefers a fresh URL from
 /// `PhotosPrepareDownload`; falls back to `fallback_url` from the listing if
 /// the RPC fails.
@@ -355,16 +373,7 @@ fn download_mobile_item(
     media_key: &str,
     fallback_url: &str,
 ) -> Result<reqwest::blocking::Response> {
-    let url = match fetch_prepared_download_url(prepare_client, bearer, media_key) {
-        Ok(u) => u,
-        Err(e) if !fallback_url.is_empty() => {
-            lv_log::warn("api", &format!("prepare-download failed; using fallback URL: {e}"));
-            crate::validate_google_url(fallback_url)
-                .context("fallback download URL is not a trusted Google HTTPS URL")?
-                .to_string()
-        }
-        Err(e) => return Err(e),
-    };
+    let url = resolve_mobile_download_url(prepare_client, bearer, media_key, fallback_url)?;
     let resp = client
         .get(&url)
         .header("Authorization", format!("Bearer {bearer}"))
@@ -383,6 +392,18 @@ fn download_mobile_item(
         );
     }
     Ok(resp)
+}
+
+fn mobile_download_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .user_agent(PHOTOS_USER_AGENT)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(12)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .timeout_per_write(Some(Duration::from_secs(60)))
+        .build()
+        .into()
 }
 
 /// Download the full original bytes of a mobile item into memory.
@@ -404,35 +425,11 @@ fn fetch_mobile_item_bytes(
 /// Stream the full original bytes of a mobile item to `dest`.
 fn stream_mobile_item_to_file(
     prepare_client: &Client,
-    client: &Client,
     bearer: &str,
     item: &GpItem,
     dest: &std::path::Path,
 ) -> Result<()> {
-    let fallback = if item.is_video {
-        item.download_video_url()
-    } else {
-        item.download_image_url()
-    };
-    let mut resp = download_mobile_item(prepare_client, client, bearer, &item.media_key, &fallback)?;
-    let expected = resp.content_length().unwrap_or(0);
-    let mut file = std::fs::File::create(dest)
-        .with_context(|| format!("failed to create {}", dest.display()))?;
-    let result = (|| -> Result<()> {
-        let copied = std::io::copy(&mut resp, &mut file)
-            .with_context(|| format!("failed to write {}", dest.display()))?;
-        if expected > 0 && copied != expected {
-            bail!("download ended early ({copied} of {expected} bytes)");
-        }
-        file.flush()
-            .with_context(|| format!("failed to flush {}", dest.display()))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        drop(file);
-        let _ = std::fs::remove_file(dest);
-    }
-    result
+    stream_mobile_item_to_file_progress(prepare_client, bearer, item, dest, &|_, _| {})
 }
 
 /// Stream the full original bytes of a mobile item to `dest`, reporting
@@ -440,7 +437,6 @@ fn stream_mobile_item_to_file(
 /// progressive [`crate::GrowingFileServer`] while the original downloads.
 fn stream_mobile_item_to_file_progress(
     prepare_client: &Client,
-    client: &Client,
     bearer: &str,
     item: &GpItem,
     dest: &std::path::Path,
@@ -451,16 +447,37 @@ fn stream_mobile_item_to_file_progress(
     } else {
         item.download_image_url()
     };
-    let mut resp = download_mobile_item(prepare_client, client, bearer, &item.media_key, &fallback)?;
-    let total = resp.content_length().unwrap_or(0);
+    let url = resolve_mobile_download_url(prepare_client, bearer, &item.media_key, &fallback)?;
+    let agent = mobile_download_agent();
+    let resp = agent
+        .get(&url)
+        .header("Authorization", format!("Bearer {bearer}"))
+        .header("Accept-Encoding", "identity")
+        .call()
+        .context("authenticated download GET failed")?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        lv_log::warn("api", &format!("download endpoint returned HTTP {status}"));
+        bail!(
+            "download endpoint returned HTTP {status} for media key {}…",
+            crate::short_key_prefix(&item.media_key, 16)
+        );
+    }
+    let total = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
     progress(0, total);
+    let mut reader = resp.into_body().into_reader();
     let mut file = std::fs::File::create(dest)
         .with_context(|| format!("failed to create {}", dest.display()))?;
     let mut buf = vec![0u8; 128 * 1024];
     let mut downloaded = 0u64;
     let result = (|| -> Result<()> {
         loop {
-            let n = resp
+            let n = reader
                 .read(&mut buf)
                 .with_context(|| format!("failed to read download for {}", dest.display()))?;
             if n == 0 {
@@ -1039,8 +1056,6 @@ pub struct OauthTokenClient {
     android_id: String,
     token_cache: TokenCache,
     client: Client,
-    /// Separate client for long-running downloads (no whole-request timeout).
-    download_client: Client,
 }
 
 impl OauthTokenClient {
@@ -1070,19 +1085,12 @@ impl OauthTokenClient {
             .timeout(Duration::from_secs(45))
             .build()
             .context("failed to build reqwest client")?;
-        let download_client = ClientBuilder::new()
-            .gzip(true)
-            .user_agent(PHOTOS_USER_AGENT)
-            .connect_timeout(Duration::from_secs(12))
-            .build()
-            .context("failed to build download reqwest client")?;
         Ok(Self {
             master_token: token,
             email: None,
             android_id: generate_android_id(),
             token_cache: TokenCache::default(),
             client,
-            download_client,
         })
     }
 
@@ -1109,12 +1117,6 @@ impl OauthTokenClient {
             .timeout(Duration::from_secs(45))
             .build()
             .context("failed to build reqwest client")?;
-        let download_client = ClientBuilder::new()
-            .gzip(true)
-            .user_agent(PHOTOS_USER_AGENT)
-            .connect_timeout(Duration::from_secs(12))
-            .build()
-            .context("failed to build download reqwest client")?;
         let android_id = generate_android_id();
         let master_token = exchange_web_token_for_master(&client, web_token, email, &android_id)?;
         Ok(Self {
@@ -1123,7 +1125,6 @@ impl OauthTokenClient {
             android_id,
             token_cache: TokenCache::default(),
             client,
-            download_client,
         })
     }
 
@@ -1185,7 +1186,7 @@ impl GphotosClient for OauthTokenClient {
 
     fn download_item_to_file(&mut self, item: &GpItem, dest: &std::path::Path) -> Result<()> {
         let bearer = self.bearer_token()?.to_string();
-        stream_mobile_item_to_file(&self.client, &self.download_client, &bearer, item, dest)
+        stream_mobile_item_to_file(&self.client, &bearer, item, dest)
     }
 
     fn download_item_to_file_progress(
@@ -1195,14 +1196,7 @@ impl GphotosClient for OauthTokenClient {
         progress: &(dyn Fn(u64, u64) + Send + Sync),
     ) -> Result<()> {
         let bearer = self.bearer_token()?.to_string();
-        stream_mobile_item_to_file_progress(
-            &self.client,
-            &self.download_client,
-            &bearer,
-            item,
-            dest,
-            progress,
-        )
+        stream_mobile_item_to_file_progress(&self.client, &bearer, item, dest, progress)
     }
 
     fn list_albums(&mut self) -> Result<Vec<GpAlbum>> {
@@ -1259,9 +1253,6 @@ pub struct MobileClient {
     auth_data: HashMap<String, String>,
     token_cache: TokenCache,
     client: Client,
-    /// Separate client for long-running downloads: no whole-request timeout,
-    /// only a connect timeout (large originals can take minutes).
-    download_client: Client,
 }
 
 impl MobileClient {
@@ -1291,18 +1282,10 @@ impl MobileClient {
             .timeout(Duration::from_secs(45))
             .build()
             .context("failed to build reqwest client")?;
-        let download_client = ClientBuilder::new()
-            .gzip(true)
-            .user_agent(PHOTOS_USER_AGENT)
-            .connect_timeout(Duration::from_secs(12))
-            .build()
-            .context("failed to build download reqwest client")?;
-
         Ok(Self {
             auth_data: parsed,
             token_cache: TokenCache::default(),
             client,
-            download_client,
         })
     }
 
@@ -1411,7 +1394,7 @@ impl GphotosClient for MobileClient {
 
     fn download_item_to_file(&mut self, item: &GpItem, dest: &std::path::Path) -> Result<()> {
         let bearer = self.bearer_token()?.to_string();
-        stream_mobile_item_to_file(&self.client, &self.download_client, &bearer, item, dest)
+        stream_mobile_item_to_file(&self.client, &bearer, item, dest)
     }
 
     fn download_item_to_file_progress(
@@ -1421,14 +1404,7 @@ impl GphotosClient for MobileClient {
         progress: &(dyn Fn(u64, u64) + Send + Sync),
     ) -> Result<()> {
         let bearer = self.bearer_token()?.to_string();
-        stream_mobile_item_to_file_progress(
-            &self.client,
-            &self.download_client,
-            &bearer,
-            item,
-            dest,
-            progress,
-        )
+        stream_mobile_item_to_file_progress(&self.client, &bearer, item, dest, progress)
     }
 
     fn list_albums(&mut self) -> Result<Vec<GpAlbum>> {

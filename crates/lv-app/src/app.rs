@@ -858,6 +858,8 @@ fn temp_owner_pid(name: &str) -> Option<u32> {
         r
     } else if let Some(r) = name.strip_prefix("localview_vlc_") {
         r
+    } else if let Some(r) = name.strip_prefix(".gphotos_download_") {
+        r
     } else {
         return None;
     };
@@ -1254,7 +1256,10 @@ where
     if let Err(e) = std::fs::create_dir_all(dir) {
         return Err(format!("could not create download folder: {e}"));
     }
-    let part = dir.join(format!(".{}.{}.part", name, random_hex(8)));
+    // The part name is fixed-length and independent of the user filename so
+    // long destination names cannot overflow the component/MAX_PATH limit.
+    let part = create_private_temp_file(dir, ".gphotos_download_", "part")
+        .map_err(|e| format!("could not create temporary download file: {e}"))?;
     let result = (|| -> Result<PathBuf, String> {
         write(&part)?;
         for _ in 0..100 {
@@ -1266,12 +1271,27 @@ where
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(_) => {
-                    if dest.exists() {
-                        continue;
+                    // Filesystems without hard links: reserve the destination
+                    // with create_new so a concurrent download cannot be
+                    // overwritten, then atomically rename over our reservation.
+                    match std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&dest)
+                    {
+                        Ok(reserved) => {
+                            drop(reserved);
+                            if let Err(e) = std::fs::rename(&part, &dest) {
+                                let _ = std::fs::remove_file(&dest);
+                                return Err(format!("could not finalize {name}: {e}"));
+                            }
+                            return Ok(dest);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => {
+                            return Err(format!("could not reserve final name {name}: {e}"));
+                        }
                     }
-                    std::fs::rename(&part, &dest)
-                        .map_err(|e| format!("could not finalize {name}: {e}"))?;
-                    return Ok(dest);
                 }
             }
         }
@@ -1984,6 +2004,10 @@ pub struct LocalViewApp {
     scroll_handle: ScrollHandle,
     data_dir: PathBuf,
     settings: AppSettings,
+    /// Cached resolved storage paths so settings rendering does no filesystem
+    /// I/O on the UI thread every frame.
+    cached_temp_dir: PathBuf,
+    cached_downloads_dir: PathBuf,
 
     local_items: Vec<MediaItem>,
     accounts: Vec<AccountState>,
@@ -2059,7 +2083,9 @@ pub struct LocalViewApp {
     selected: HashSet<i64>,
 
     scanning: bool,
+    scan_generation: u64,
     pending_rescan: bool,
+    pending_removed_folders: Vec<PathBuf>,
     status_text: SharedString,
     status_is_error: bool,
 
@@ -2150,6 +2176,8 @@ impl LocalViewApp {
             scroll_handle: ScrollHandle::new(),
             data_dir,
             settings,
+            cached_temp_dir: PathBuf::new(),
+            cached_downloads_dir: PathBuf::new(),
             local_items: Vec::new(),
             accounts,
             item_tags,
@@ -2193,12 +2221,18 @@ impl LocalViewApp {
             inflight_thumbs: 0,
             selected: HashSet::new(),
             scanning: false,
+            scan_generation: 0,
             pending_rescan: false,
+            pending_removed_folders: Vec::new(),
             status_text: "Ready".into(),
             status_is_error: false,
             viewer: None,
             _video_pump_active: false,
         };
+
+        app.cached_temp_dir = app.temp_dir();
+        app.cached_downloads_dir = app.downloads_dir();
+        cleanup_stale_temp_files_in(&app.cached_downloads_dir);
 
         // Persist migrated settings (legacy single-account fields -> accounts).
         let _ = app.settings.save(&app.data_dir);
@@ -2501,6 +2535,7 @@ impl LocalViewApp {
         self.settings.temp_dir = dir.map(|p| p.display().to_string()).unwrap_or_default();
         self.save_settings();
         let new = self.temp_dir();
+        self.cached_temp_dir = new.clone();
         cleanup_stale_temp_files(Some(&old));
         cleanup_stale_temp_files(Some(&new));
         let msg = if self.settings.temp_dir.is_empty() {
@@ -2527,6 +2562,7 @@ impl LocalViewApp {
         self.settings.downloads_dir = dir.map(|p| p.display().to_string()).unwrap_or_default();
         self.save_settings();
         let new = self.downloads_dir();
+        self.cached_downloads_dir = new.clone();
         let msg = if self.settings.downloads_dir.is_empty() {
             format!("Downloads folder reset to {}", new.display())
         } else {
@@ -2631,31 +2667,21 @@ impl LocalViewApp {
         }
         let folder = self.settings.folders.remove(idx);
         self.save_settings();
-        let db_path = AppSettings::db_path(&self.data_dir);
+        if !self.pending_removed_folders.iter().any(|f| f == &folder) {
+            self.pending_removed_folders.push(folder.clone());
+        }
+        // Invalidate any in-flight scan so its stale rows cannot overwrite
+        // the removal; the queued rescan applies pending removals before
+        // scanning the remaining folders.
+        self.scan_generation = self.scan_generation.wrapping_add(1);
         self.status_text = format!("Removing {} from libraryâ€¦", folder.display()).into();
         self.status_is_error = false;
+        if self.scanning {
+            self.pending_rescan = true;
+        } else {
+            self.load_library_and_rescan(cx);
+        }
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let items = cx
-                .background_spawn(async move {
-                    let mut db = LibraryDb::open(&db_path).ok()?;
-                    let _ = db.remove_folder(&folder);
-                    db.list_all().ok()
-                })
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                if let Some(local) = items {
-                    app.local_items = local;
-                    app.recompute_auto_tags();
-                    app.apply_filter();
-                    app.schedule_visible_thumbs(cx);
-                    app.status_text = "Folder removed from library".into();
-                    app.status_is_error = false;
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     // -----------------------------------------------------------------------
@@ -3056,9 +3082,12 @@ impl LocalViewApp {
             return;
         }
         self.scanning = true;
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        let generation = self.scan_generation;
+        let pending_removals = std::mem::take(&mut self.pending_removed_folders);
         self.thumbs.clear();
         self.thumb_order.clear();
-        self.status_text = if self.settings.folders.is_empty() {
+        self.status_text = if self.settings.folders.is_empty() && pending_removals.is_empty() {
             "Add a folder to start browsing".into()
         } else {
             "Scanning libraryâ€¦".into()
@@ -3082,6 +3111,9 @@ impl LocalViewApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.scan_generation != generation {
+                    return;
+                }
                 app.local_items = initial_local;
                 app.recompute_auto_tags();
                 app.apply_filter();
@@ -3089,8 +3121,17 @@ impl LocalViewApp {
                 cx.notify();
             });
 
-            if folders.is_empty() {
+            if folders.is_empty() && pending_removals.is_empty() {
                 let _ = this.update(cx, |app, cx| {
+                    if app.scan_generation != generation {
+                        app.scanning = false;
+                        if app.pending_rescan {
+                            app.pending_rescan = false;
+                            app.load_library_and_rescan(cx);
+                        }
+                        cx.notify();
+                        return;
+                    }
                     app.scanning = false;
                     if app.status_text.starts_with("Scanning") {
                         app.status_text = "Add a folder to start browsing".into();
@@ -3112,6 +3153,9 @@ impl LocalViewApp {
                         let Ok(mut db) = LibraryDb::open(&db_path) else {
                             return (Vec::new(), "Failed to open SQLite index".to_string());
                         };
+                        for removed_root in &pending_removals {
+                            let _ = db.remove_folder(removed_root);
+                        }
                         let mut added = 0usize;
                         let mut updated = 0usize;
                         let mut removed = 0usize;
@@ -3152,6 +3196,15 @@ impl LocalViewApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.scan_generation != generation {
+                    app.scanning = false;
+                    if app.pending_rescan {
+                        app.pending_rescan = false;
+                        app.load_library_and_rescan(cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 app.local_items = updated_local;
                 app.recompute_auto_tags();
                 app.apply_filter();
@@ -3165,6 +3218,13 @@ impl LocalViewApp {
                 app.schedule_visible_thumbs(cx);
                 cx.notify();
             });
+
+            let still_current = this
+                .update(cx, |app, _| app.scan_generation == generation)
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
 
             // Step 3: backfill EXIF.
             let exif_updated = cx
@@ -3193,6 +3253,9 @@ impl LocalViewApp {
 
             if let Some(local_items) = exif_updated {
                 let _ = this.update(cx, |app, cx| {
+                    if app.scan_generation != generation {
+                        return;
+                    }
                     app.local_items = local_items;
                     app.recompute_auto_tags();
                     app.apply_filter();
@@ -8007,15 +8070,21 @@ impl LocalViewApp {
         let avail_h = (f32::from(win_size.height) - TOPBAR_HEIGHT - TOOLBAR_HEIGHT - STATUSBAR_HEIGHT)
             .max(200.0);
 
+        let old_viewport_h = self.last_viewport_h;
+        let mut layout_changed = false;
         if (avail_w - self.last_wall_width).abs() > 24.0 {
             self.recompute_layout(avail_w);
+            layout_changed = true;
         }
         self.last_viewport_h = avail_h;
 
         let scroll_offset = self.scroll_handle.offset();
         let scroll_y = (-f32::from(scroll_offset.y)).max(0.0);
-        if (scroll_y - self.last_scroll_y).abs() > 64.0 {
+        let scroll_changed = (scroll_y - self.last_scroll_y).abs() > 64.0;
+        if scroll_changed {
             self.last_scroll_y = scroll_y;
+        }
+        if scroll_changed || layout_changed || (avail_h - old_viewport_h).abs() > 32.0 {
             self.schedule_visible_thumbs(cx);
         }
 
@@ -9812,9 +9881,9 @@ impl LocalViewApp {
     /// Settings â†’ Storage: choose custom folders for temporary files (stream
     /// buffers + originals) and for saved downloads, and clean stale temp files.
     fn render_settings_storage(&self, cx: &mut Context<Self>) -> AnyElement {
-        let temp_now = self.temp_dir();
+        let temp_now = &self.cached_temp_dir;
         let temp_custom = !self.settings.temp_dir.trim().is_empty();
-        let downloads_now = self.downloads_dir();
+        let downloads_now = &self.cached_downloads_dir;
         let downloads_custom = !self.settings.downloads_dir.trim().is_empty();
 
         div()
@@ -12048,8 +12117,9 @@ impl LocalViewApp {
         let wall_item = self.viewer_wall()?;
 
         let file_name: SharedString = wall_item.name().into();
-        let item_index = v.item_index;
+        let item_id = v.item_id;
         let item_count = self.items.len();
+        let resolved_index = self.items.iter().position(|w| w.id() == item_id);
         let path_for_open: Option<PathBuf> = wall_item.as_local().map(|m| m.path.clone());
         let is_video = wall_item.is_video();
         let zoom = v.zoom;
@@ -12078,7 +12148,7 @@ impl LocalViewApp {
                     || err.starts_with("Downloading")
                     || err.starts_with("Streaming");
                 let path_clone = path_for_open.clone();
-                let item_index_copy = item_index;
+                let item_id_copy = item_id;
                 let is_cloud = wall_item.as_cloud().is_some();
                 div()
                     .flex()
@@ -12126,7 +12196,13 @@ impl LocalViewApp {
                                             .cursor_pointer()
                                             .child("Retry")
                                             .on_click(cx.listener(move |app, _, _, cx| {
-                                                app.open_viewer(item_index_copy, cx)
+                                                if let Some(idx) = app
+                                                    .items
+                                                    .iter()
+                                                    .position(|w| w.id() == item_id_copy)
+                                                {
+                                                    app.open_viewer(idx, cx);
+                                                }
                                             })),
                                     )
                                 }),
@@ -12148,7 +12224,7 @@ impl LocalViewApp {
         } else if let Some(ref err) = v.still_error {
             let is_loading = err.starts_with("Downloading");
             let path_clone = path_for_open.clone();
-            let item_index_copy = item_index;
+            let item_id_copy = item_id;
             let is_cloud = wall_item.as_cloud().is_some();
             div()
                 .flex()
@@ -12196,7 +12272,13 @@ impl LocalViewApp {
                                         .cursor_pointer()
                                         .child("Retry")
                                         .on_click(cx.listener(move |app, _, _, cx| {
-                                            app.open_viewer(item_index_copy, cx)
+                                            if let Some(idx) = app
+                                                .items
+                                                .iter()
+                                                .position(|w| w.id() == item_id_copy)
+                                            {
+                                                app.open_viewer(idx, cx);
+                                            }
                                         })),
                                 )
                             }),
@@ -12740,7 +12822,10 @@ impl LocalViewApp {
 
         let path_for_open_top = path_for_open.clone();
         let header_name = file_name.clone();
-        let position_label = format!("{} of {}", item_index + 1, item_count);
+        let position_label = match resolved_index {
+            Some(i) => format!("{} of {}", i + 1, item_count),
+            None => format!("Out of current view ({} items)", item_count),
+        };
 
         // ---- Media area (body + paused overlay + info overlay) ----
         let media_area = div()
@@ -13648,6 +13733,7 @@ mod tests {
             format!("localview_cloud_video_{dead}_2.mp4"),
             format!("localview_cloud_{dead}_3.jpg"),
             format!("localview_vlc_{dead}_4.mp4"),
+            format!(".gphotos_download_{dead}_5_abcd.part"),
         ];
         for name in &dead_names {
             std::fs::write(dir.join(name), b"x").unwrap();
@@ -13665,7 +13751,36 @@ mod tests {
         assert!(dir.join("unrelated.txt").exists(), "unrelated file must stay");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(temp_owner_pid("lv_stream_123_0.mp4").is_some());
+        assert!(temp_owner_pid(".gphotos_download_123_0_abcd.part").is_some());
         assert!(temp_owner_pid("unrelated.txt").is_none());
+    }
+
+    #[test]
+    fn atomic_download_writes_do_not_overwrite_each_other() {
+        let dir = std::env::temp_dir().join(format!(
+            "lv_app_atomic_test_{}_{}",
+            std::process::id(),
+            now_micros()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = write_unique_file_atomic(&dir, "same.jpg", |part| {
+            std::fs::write(part, b"first").map_err(|e| e.to_string())
+        })
+        .unwrap();
+        let second = write_unique_file_atomic(&dir, "same.jpg", |part| {
+            std::fs::write(part, b"second").map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary .part files must be removed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

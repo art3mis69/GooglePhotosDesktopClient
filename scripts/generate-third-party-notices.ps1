@@ -74,8 +74,15 @@ try {
     [void]$txt.AppendLine('third-party Rust crates used by this project. See THIRD_PARTY_NOTICES.md')
     [void]$txt.AppendLine('for the crate-to-license mapping.')
     [void]$txt.AppendLine('')
+    # Sort deterministically by crate mapping rather than filesystem order.
+    $orderedHashes = @($hashOrder | Sort-Object {
+        $entry = $byHash[$_]
+        $crates = @($entry.Crates | Sort-Object) -join '|'
+        $names = @($entry.FileNames | Sort-Object) -join '|'
+        "$crates#$names#$_"
+    })
     $n = 0
-    foreach ($hash in $hashOrder) {
+    foreach ($hash in $orderedHashes) {
         $entry = $byHash[$hash]
         $n++
         $crates = @($entry.Crates | Sort-Object)
@@ -86,10 +93,12 @@ try {
         [void]$txt.AppendLine("Crates: $($crates -join ', ')")
         [void]$txt.AppendLine('=' * 78)
         $text = $utf8.GetString($entry.Bytes).Replace("`r`n", "`n").Replace("`r", "`n")
-        [void]$txt.AppendLine($text.TrimEnd())
+        $clean = (($text -split "`n") | ForEach-Object { $_.TrimEnd() }) -join "`n"
+        [void]$txt.AppendLine($clean.Trim())
         [void]$txt.AppendLine('')
     }
-    [System.IO.File]::WriteAllText((Join-Path $root 'THIRD_PARTY_LICENSES.txt'), $txt.ToString(), $utf8)
+    $finalText = $txt.ToString().TrimEnd() + "`n"
+    [System.IO.File]::WriteAllText((Join-Path $root 'THIRD_PARTY_LICENSES.txt'), $finalText, $utf8)
     Write-Host "Wrote THIRD_PARTY_NOTICES.md ($($packages.Count) crates) and THIRD_PARTY_LICENSES.txt ($n distinct texts)"
 } finally {
     Pop-Location
