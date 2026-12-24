@@ -78,7 +78,8 @@ impl WebClient {
             anyhow::bail!("photos.google.com returned HTTP {}", resp.status());
         }
         let final_url = resp.url().clone();
-        let body = resp.text().context("reading photos.google.com body")?;
+        let body = read_text_limited(resp, 8 * 1024 * 1024)
+            .context("reading photos.google.com body")?;
 
         let doc = Html::parse_document(&body);
         let sel = Selector::parse(r#"script[data-id="_gd"]"#)
@@ -159,7 +160,7 @@ impl WebClient {
             lv_log::warn("api", &format!("batchexecute returned HTTP {}", resp.status()));
             bail!("batchexecute returned HTTP {}", resp.status());
         }
-        resp.text()
+        read_text_limited(resp, 64 * 1024 * 1024)
             .map_err(|e| {
                 lv_log::error("api", &format!("reading batchexecute response failed: {e}"));
                 e
@@ -284,6 +285,26 @@ impl GphotosClient for WebClient {
 // ---------------------------------------------------------------------------
 // Cookie loading (Netscape cookies.txt format)
 // ---------------------------------------------------------------------------
+
+fn read_text_limited(
+    resp: reqwest::blocking::Response,
+    max_bytes: u64,
+) -> Result<String> {
+    use std::io::Read as _;
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes {
+            bail!("response is too large ({len} bytes)");
+        }
+    }
+    let mut text = String::new();
+    resp.take(max_bytes.saturating_add(1))
+        .read_to_string(&mut text)
+        .context("reading response body")?;
+    if text.len() as u64 > max_bytes {
+        bail!("response is too large");
+    }
+    Ok(text)
+}
 
 fn load_cookies_into_jar(path: &Path, jar: &Jar) -> Result<()> {
     let content = fs::read_to_string(path)

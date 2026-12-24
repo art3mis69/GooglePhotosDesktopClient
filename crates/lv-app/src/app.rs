@@ -12582,8 +12582,9 @@ impl LocalViewApp {
         };
 
         // The seek track shares its row with the fixed-width quality button.
-        let seek_track_w =
-            (f32::from(window.viewport_size().width) - 32.0 - 128.0 - 12.0).max(1.0);
+        // Track starts after the 16px overlay + 16px pill padding and leaves
+        // room for the time label (128px) and gap (12px).
+        let seek_track_w = (f32::from(window.viewport_size().width) - 64.0 - 128.0 - 12.0).max(1.0);
 
         // ---- Seek bar (video only) ----
         let seek_bar = if is_video && has_video_session && video_duration_ms > 0 {

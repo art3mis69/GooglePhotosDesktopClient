@@ -120,6 +120,7 @@ impl VideoSession {
             .ok_or_else(|| anyhow::anyhow!("lv-video stdout pipe unavailable"))?;
 
         let (tx, rx) = async_channel::bounded::<VideoMessage>(4);
+        let rx_drain = rx.clone();
 
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
@@ -158,17 +159,28 @@ impl VideoSession {
                         width,
                         height,
                         position_ms,
-                        seq: _,
+                        seq,
                     } => {
                         if let Some(ref r) = shm {
-                            if let Ok(frame) = r.read_frame(width, height) {
-                                // Drop stale frame if UI is behind so playback stays real-time.
-                                let _ = tx.try_send(VideoMessage::Frame {
+                            if let Ok(frame) = r.read_frame(width, height, seq) {
+                                // Keep the latest frame when the UI falls behind:
+                                // drop the oldest queued frame instead of the newest.
+                                let mut msg = VideoMessage::Frame {
                                     width: frame.width,
                                     height: frame.height,
                                     position_ms,
                                     bgra: frame.bgra,
-                                });
+                                };
+                                loop {
+                                    match tx.try_send(msg) {
+                                        Ok(()) => break,
+                                        Err(async_channel::TrySendError::Full(returned)) => {
+                                            let _ = rx_drain.try_recv();
+                                            msg = returned;
+                                        }
+                                        Err(_) => break,
+                                    }
+                                }
                             }
                         }
                     }
