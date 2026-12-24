@@ -5511,6 +5511,7 @@ impl LocalViewApp {
         let server_url = server.url();
         let handle = server.handle();
         let orig_ext_bg = orig_ext.clone();
+        let original_generation = self.stream_generation;
         if let Some(v) = self.viewer.as_mut() {
             v.quality_menu_open = false;
             v.trash_armed = false;
@@ -5576,7 +5577,7 @@ impl LocalViewApp {
                             let Some(v) = app.viewer.as_mut() else {
                                 return false;
                             };
-                            if v.item_id != item_id {
+                            if app.stream_generation != original_generation || v.item_id != item_id {
                                 return false;
                             }
                             let Some(server) = v.growing_server.as_ref() else {
@@ -5612,7 +5613,10 @@ impl LocalViewApp {
                                 {
                                     Some(c) => (c, v.original_header_end),
                                     None => {
-                                        let (c, end) = inspect_original_container(&file_path);
+                                        let (mut c, end) = inspect_original_container(&file_path);
+                                        if c == OriginalContainer::Pending && snap.done {
+                                            c = OriginalContainer::Other("file".into());
+                                        }
                                         if c != OriginalContainer::Pending {
                                             v.original_container = Some(c.clone());
                                             v.original_header_end = end;
@@ -5985,18 +5989,26 @@ impl LocalViewApp {
                                     }
                                 }
                             }
-                            let ext = item_bg.extension().unwrap_or_else(|| {
-                                if item_bg.is_video {
-                                    "mp4".to_string()
-                                } else {
-                                    "jpg".to_string()
-                                }
-                            });
-                            let path = temp_root.join(format!(
-                                "localview_vlc_{}_{}.{ext}",
-                                std::process::id(),
-                                now_micros()
-                            ));
+                            let ext: String = item_bg
+                                .extension()
+                                .unwrap_or_else(|| {
+                                    if item_bg.is_video {
+                                        "mp4".to_string()
+                                    } else {
+                                        "jpg".to_string()
+                                    }
+                                })
+                                .chars()
+                                .filter(|c| c.is_ascii_alphanumeric())
+                                .take(8)
+                                .collect();
+                            let ext = if ext.is_empty() { "mp4".to_string() } else { ext };
+                            let path = create_private_temp_file(
+                                &temp_root,
+                                "localview_vlc_",
+                                &ext,
+                            )
+                            .map_err(|e| anyhow::anyhow!("could not create VLC temp file: {e}"))?;
                             match download_cloud_to_file(&item_bg, &path, &client) {
                                 Ok(()) => {
                                     let s = path.to_string_lossy().to_string();
@@ -6118,7 +6130,7 @@ impl LocalViewApp {
                     if let Some(parent) = dest_bg.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
-                    match wall_item {
+                    let res: Result<(), String> = match wall_item {
                         WallItem::Local(m) => {
                             if m.path == dest_bg {
                                 Ok(())
@@ -6132,7 +6144,11 @@ impl LocalViewApp {
                             download_cloud_to_file(&item, &dest_bg, &client)
                                 .map_err(|e| format!("{e}"))
                         }
+                    };
+                    if res.is_err() {
+                        let _ = std::fs::remove_file(&dest_bg);
                     }
+                    res
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -6183,9 +6199,13 @@ impl LocalViewApp {
                             if let Some(parent) = dest_bg.parent() {
                                 let _ = std::fs::create_dir_all(parent);
                             }
-                            download_cloud_to_file(&item, &dest_bg, &client)
+                            let res = download_cloud_to_file(&item, &dest_bg, &client)
                                 .map(|_| dest_bg.clone())
-                                .map_err(|e| format!("{e}"))
+                                .map_err(|e| format!("{e}"));
+                            if res.is_err() {
+                                let _ = std::fs::remove_file(&dest_bg);
+                            }
+                            res
                         })
                         .await;
                     let _ = this.update(cx, |app, cx| {
