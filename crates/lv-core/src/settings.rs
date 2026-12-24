@@ -224,12 +224,11 @@ impl AppSettings {
                 return path;
             }
         }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if dir.join("portable.txt").is_file() || dir.join("portable").is_file() {
-                    return dir.join("data");
-                }
-            }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+            && (dir.join("portable.txt").is_file() || dir.join("portable").is_file())
+        {
+            return dir.join("data");
         }
         #[cfg(target_os = "windows")]
         {
@@ -267,7 +266,10 @@ impl AppSettings {
             return PathBuf::from(app_data).join("localview");
         }
         if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(".local").join("share").join("localview");
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("localview");
         }
         PathBuf::from(".localview")
     }
@@ -286,10 +288,7 @@ impl AppSettings {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
             Err(e) => {
-                lv_log::error(
-                    "settings",
-                    &format!("failed to read settings file: {e}"),
-                );
+                lv_log::error("settings", &format!("failed to read settings file: {e}"));
                 return Self::default();
             }
         };
@@ -391,9 +390,13 @@ impl AppSettings {
     pub fn migrate(&mut self) {
         let legacy_auth = self.google_auth_data.trim().to_string();
         if !legacy_auth.is_empty() {
-            if !self.google_accounts.iter().any(|a| a.auth_data == legacy_auth) {
-                let email =
-                    email_from_auth_data(&legacy_auth).unwrap_or_else(|| "Google Photos".to_string());
+            if !self
+                .google_accounts
+                .iter()
+                .any(|a| a.auth_data == legacy_auth)
+            {
+                let email = email_from_auth_data(&legacy_auth)
+                    .unwrap_or_else(|| "Google Photos".to_string());
                 if !self
                     .google_accounts
                     .iter()
@@ -616,11 +619,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = path.with_file_name(format!(
-        ".{file_name}.{}.{}.tmp",
-        std::process::id(),
-        nonce
-    ));
+    let tmp = path.with_file_name(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce));
     let result = (|| -> Result<()> {
         let mut opts = std::fs::OpenOptions::new();
         opts.create_new(true).write(true);
@@ -688,7 +687,10 @@ mod tests {
     #[test]
     fn email_parsed_from_credential() {
         let cred = "Email=alice@example.com\nandroidId=abc\nToken=aas_et/xyz";
-        assert_eq!(email_from_auth_data(cred).as_deref(), Some("alice@example.com"));
+        assert_eq!(
+            email_from_auth_data(cred).as_deref(),
+            Some("alice@example.com")
+        );
         assert_eq!(
             email_from_auth_data("androidId=abc&token=x&email=bob@example.org").as_deref(),
             Some("bob@example.org")
@@ -750,15 +752,25 @@ mod tests {
         s.save(dir.path()).unwrap();
 
         let on_disk = std::fs::read_to_string(AppSettings::settings_path(dir.path())).unwrap();
-        assert!(!on_disk.contains("SUPERSECRET-TOKEN"), "token leaked: {on_disk}");
-        assert!(!on_disk.contains("alice@example.com"), "email leaked: {on_disk}");
+        assert!(
+            !on_disk.contains("SUPERSECRET-TOKEN"),
+            "token leaked: {on_disk}"
+        );
+        assert!(
+            !on_disk.contains("alice@example.com"),
+            "email leaked: {on_disk}"
+        );
         assert!(on_disk.contains("enc:v1:"));
         assert!(dir.path().join("credentials.key").exists());
 
         let loaded = AppSettings::load(dir.path());
         assert_eq!(loaded.google_accounts.len(), 1);
         assert_eq!(loaded.google_accounts[0].email, "alice@example.com");
-        assert!(loaded.google_accounts[0].auth_data.contains("SUPERSECRET-TOKEN"));
+        assert!(
+            loaded.google_accounts[0]
+                .auth_data
+                .contains("SUPERSECRET-TOKEN")
+        );
         assert_eq!(loaded.active_google_account, "alice@example.com");
     }
 
@@ -779,13 +791,21 @@ mod tests {
         .unwrap();
 
         let loaded = AppSettings::load(dir.path());
-        assert!(loaded.google_accounts[0].auth_data.contains("OLD-PLAINTEXT-SECRET"));
+        assert!(
+            loaded.google_accounts[0]
+                .auth_data
+                .contains("OLD-PLAINTEXT-SECRET")
+        );
         let on_disk = std::fs::read_to_string(AppSettings::settings_path(dir.path())).unwrap();
         assert!(!on_disk.contains("OLD-PLAINTEXT-SECRET"));
         assert!(!on_disk.contains("alice@example.com"));
         // Loading the migrated file again still yields usable plaintext in memory.
         let reloaded = AppSettings::load(dir.path());
-        assert!(reloaded.google_accounts[0].auth_data.contains("OLD-PLAINTEXT-SECRET"));
+        assert!(
+            reloaded.google_accounts[0]
+                .auth_data
+                .contains("OLD-PLAINTEXT-SECRET")
+        );
         assert_eq!(reloaded.google_accounts[0].email, "alice@example.com");
     }
 
@@ -868,7 +888,10 @@ mod tests {
         let mut s = AppSettings::default();
         assert!(s.add_folder(parent.clone()));
         assert!(!s.add_folder(parent.clone()));
-        assert!(!s.add_folder(child.clone()), "nested child must be rejected");
+        assert!(
+            !s.add_folder(child.clone()),
+            "nested child must be rejected"
+        );
 
         let mut s2 = AppSettings::default();
         assert!(s2.add_folder(child.clone()));
@@ -884,7 +907,10 @@ mod tests {
         assert!(s.temp_dir.is_empty());
         assert!(s.downloads_dir.is_empty());
         assert_eq!(s.resolved_temp_dir(), std::env::temp_dir());
-        assert_eq!(s.resolved_downloads_dir(), AppSettings::default_downloads_dir());
+        assert_eq!(
+            s.resolved_downloads_dir(),
+            AppSettings::default_downloads_dir()
+        );
 
         s.video_quality = "original".into();
         s.temp_dir = r"D:\LocalView\Temp".into();
@@ -894,7 +920,10 @@ mod tests {
         assert_eq!(reloaded.video_quality, "original");
         assert_eq!(reloaded.temp_dir, r"D:\LocalView\Temp");
         assert_eq!(reloaded.downloads_dir, r"D:\LocalView\Downloads");
-        assert_eq!(reloaded.resolved_temp_dir(), PathBuf::from(r"D:\LocalView\Temp"));
+        assert_eq!(
+            reloaded.resolved_temp_dir(),
+            PathBuf::from(r"D:\LocalView\Temp")
+        );
         assert_eq!(
             reloaded.resolved_downloads_dir(),
             PathBuf::from(r"D:\LocalView\Downloads")

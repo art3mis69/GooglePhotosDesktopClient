@@ -20,10 +20,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-#[cfg(windows)]
-use std::os::windows::fs::FileExt;
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
 
 /// Snapshot of a growing download's progress.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -76,10 +76,10 @@ impl DownloadHandle {
     }
 
     pub fn set_downloaded(&self, downloaded: u64) {
-        if let Ok(mut st) = self.inner.state.lock() {
-            if downloaded > st.downloaded {
-                st.downloaded = downloaded;
-            }
+        if let Ok(mut st) = self.inner.state.lock()
+            && downloaded > st.downloaded
+        {
+            st.downloaded = downloaded;
         }
         self.inner.cv.notify_all();
     }
@@ -198,9 +198,8 @@ impl GrowingFileServer {
                         let ep = Arc::clone(&expected_path);
                         let active_for_thread = Arc::clone(&active);
                         let active_on_fail = Arc::clone(&active);
-                        let spawned = thread::Builder::new()
-                            .name("lv-growing-conn".into())
-                            .spawn(move || {
+                        let spawned = thread::Builder::new().name("lv-growing-conn".into()).spawn(
+                            move || {
                                 struct Guard(Arc<AtomicUsize>);
                                 impl Drop for Guard {
                                     fn drop(&mut self) {
@@ -209,7 +208,8 @@ impl GrowingFileServer {
                                 }
                                 let _guard = Guard(active_for_thread);
                                 let _ = serve_connection(stream, &file_path, &inner, &ep, port);
-                            });
+                            },
+                        );
                         if spawned.is_err() {
                             active_on_fail.fetch_sub(1, Ordering::SeqCst);
                         }
@@ -341,11 +341,15 @@ fn serve_connection(
     let method = first_parts.next().unwrap_or("");
     let target = first_parts.next().unwrap_or("");
     if method != "GET" && method != "HEAD" {
-        stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+        stream.write_all(
+            b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        )?;
         return Ok(());
     }
     if target != expected_path {
-        stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+        stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        )?;
         return Ok(());
     }
     let mut range_header: Option<String> = None;
@@ -361,7 +365,9 @@ fn serve_connection(
         }
     }
     if !host_ok {
-        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+        stream.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        )?;
         return Ok(());
     }
 
@@ -388,7 +394,11 @@ fn serve_connection(
         None => (0, total.saturating_sub(1), false),
     };
 
-    let content_len = if total == 0 { 0 } else { end.saturating_sub(start) + 1 };
+    let content_len = if total == 0 {
+        0
+    } else {
+        end.saturating_sub(start) + 1
+    };
     let content_type = match path
         .extension()
         .and_then(|e| e.to_str())
@@ -428,7 +438,11 @@ fn serve_connection(
                 break;
             };
             loop {
-                if st.downloaded > pos || st.done || st.error.is_some() || inner.stop.load(Ordering::SeqCst) {
+                if st.downloaded > pos
+                    || st.done
+                    || st.error.is_some()
+                    || inner.stop.load(Ordering::SeqCst)
+                {
                     break st.downloaded;
                 }
                 st = match inner.cv.wait_timeout(st, Duration::from_millis(100)) {
@@ -528,7 +542,10 @@ mod tests {
 
         let url = server.url();
         assert!(url.starts_with("http://127.0.0.1:"));
-        assert!(url.contains("/s/"), "stream URL should contain a random token path: {url}");
+        assert!(
+            url.contains("/s/"),
+            "stream URL should contain a random token path: {url}"
+        );
         let client = reqwest::blocking::Client::builder().build().unwrap();
 
         // Suffix/partial range inside the downloaded prefix.
@@ -539,7 +556,11 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status().as_u16(), 206);
         assert_eq!(
-            resp.headers().get("content-range").unwrap().to_str().unwrap(),
+            resp.headers()
+                .get("content-range")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "bytes 1-3/11"
         );
         assert_eq!(resp.bytes().unwrap().as_ref(), b"ell");

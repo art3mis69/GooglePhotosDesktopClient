@@ -133,14 +133,20 @@ pub fn log(level: Level, component: &str, message: &str) {
     if clean.chars().count() > MAX_MESSAGE_CHARS {
         clean = clean.chars().take(MAX_MESSAGE_CHARS).collect::<String>() + "…";
     }
-    let line = format!("{} [{}] [{}] {}\n", timestamp_ms(), level.label(), component, clean);
+    let line = format!(
+        "{} [{}] [{}] {}\n",
+        timestamp_ms(),
+        level.label(),
+        component,
+        clean
+    );
     if logger.size >= MAX_LOG_BYTES {
         rotate(&mut logger);
     }
-    if let Some(file) = logger.file.as_mut() {
-        if file.write_all(line.as_bytes()).is_ok() {
-            logger.size = logger.size.saturating_add(line.len() as u64);
-        }
+    if let Some(file) = logger.file.as_mut()
+        && file.write_all(line.as_bytes()).is_ok()
+    {
+        logger.size = logger.size.saturating_add(line.len() as u64);
     }
 }
 
@@ -248,10 +254,7 @@ fn is_url_char(c: char) -> bool {
 }
 
 fn host_of(url: &str) -> String {
-    let after_scheme = url
-        .find("://")
-        .map(|i| &url[i + 3..])
-        .unwrap_or(url);
+    let after_scheme = url.find("://").map(|i| &url[i + 3..]).unwrap_or(url);
     let host = after_scheme
         .split(['/', '?', '#'])
         .next()
@@ -358,7 +361,9 @@ fn mask_key_values(input: &str) -> String {
     while i < chars.len() {
         // Word characters forming a potential key.
         let start = i;
-        while i < chars.len() && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '-' | '.')) {
+        while i < chars.len()
+            && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '-' | '.'))
+        {
             i += 1;
         }
         if i > start {
@@ -377,7 +382,10 @@ fn mask_key_values(input: &str) -> String {
             if lower == "bearer" && key_quote.is_none() {
                 out.push_str(&key);
                 let mut j = i;
-                while j < chars.len() && chars[j].is_whitespace() && !matches!(chars[j], '\n' | '\r') {
+                while j < chars.len()
+                    && chars[j].is_whitespace()
+                    && !matches!(chars[j], '\n' | '\r')
+                {
                     j += 1;
                 }
                 out.push_str(&chars[i..j].iter().collect::<String>());
@@ -406,11 +414,12 @@ fn mask_key_values(input: &str) -> String {
                 if j > val_start {
                     out.push_str("***");
                 }
-                if let Some(q) = quote {
-                    if j < chars.len() && chars[j] == q {
-                        out.push(q);
-                        j += 1;
-                    }
+                if let Some(q) = quote
+                    && j < chars.len()
+                    && chars[j] == q
+                {
+                    out.push(q);
+                    j += 1;
                 }
                 i = j;
                 continue;
@@ -433,7 +442,10 @@ fn mask_key_values(input: &str) -> String {
                 // Preserve whitespace before separator, then separator.
                 out.push_str(&chars[after_key..=j].iter().collect::<String>());
                 let mut k = j + 1;
-                while k < chars.len() && chars[k].is_whitespace() && !matches!(chars[k], '\n' | '\r') {
+                while k < chars.len()
+                    && chars[k].is_whitespace()
+                    && !matches!(chars[k], '\n' | '\r')
+                {
                     out.push(chars[k]);
                     k += 1;
                 }
@@ -486,10 +498,7 @@ fn mask_key_values(input: &str) -> String {
                         let mut u = t;
                         while u < chars.len()
                             && !chars[u].is_whitespace()
-                            && !matches!(
-                                chars[u],
-                                ',' | ';' | ')' | ']' | '}' | '&' | '"' | '\''
-                            )
+                            && !matches!(chars[u], ',' | ';' | ')' | ']' | '}' | '&' | '"' | '\'')
                         {
                             u += 1;
                         }
@@ -501,11 +510,12 @@ fn mask_key_values(input: &str) -> String {
                 if k > val_start {
                     out.push_str("***");
                 }
-                if let Some(q) = quote {
-                    if k < chars.len() && chars[k] == q {
-                        out.push(q);
-                        k += 1;
-                    }
+                if let Some(q) = quote
+                    && k < chars.len()
+                    && chars[k] == q
+                {
+                    out.push(q);
+                    k += 1;
                 }
                 i = k;
                 continue;
@@ -619,7 +629,10 @@ fn mask_paths(input: &str) -> String {
                     // "media_key=...") so unrelated fields stay readable/masked
                     // by their own rules.
                     let mut k = j;
-                    while k < chars.len() && chars[k].is_whitespace() && !matches!(chars[k], '\n' | '\r') {
+                    while k < chars.len()
+                        && chars[k].is_whitespace()
+                        && !matches!(chars[k], '\n' | '\r')
+                    {
                         k += 1;
                     }
                     let mut t = k;
@@ -667,8 +680,20 @@ fn mask_paths(input: &str) -> String {
 /// tokens, base64/hex outputs) and explicit `oauth2_...` values.
 fn mask_long_tokens(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    for part in input.split_inclusive(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '[' | ']' | '{' | '}' | '"' | '\'')) {
-        let trimmed = part.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '[' | ']' | '{' | '}' | '"' | '\''));
+    for part in input.split_inclusive(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '(' | ')' | ',' | ';' | '[' | ']' | '{' | '}' | '"' | '\''
+            )
+    }) {
+        let trimmed = part.trim_end_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | ')' | ',' | ';' | '[' | ']' | '{' | '}' | '"' | '\''
+                )
+        });
         let suffix = &part[trimmed.len()..];
         let token = trimmed;
         let looks_oauth = token.starts_with("oauth2_")
@@ -743,11 +768,20 @@ mod tests {
         assert!(clean.contains("Authorization: ***"));
         assert!(clean.contains("media_key=***"));
         // Standalone email outside key=value form is masked too.
-        assert_eq!(sanitize("contact bob@example.org"), "contact <redacted-email>");
+        assert_eq!(
+            sanitize("contact bob@example.org"),
+            "contact <redacted-email>"
+        );
         // Idempotent and safe for plain text.
         assert_eq!(sanitize(&clean), clean);
-        assert_eq!(sanitize("playback failed: decoder error"), "playback failed: decoder error");
-        assert_eq!(sanitize("version 0.1.0 (build 12)"), "version 0.1.0 (build 12)");
+        assert_eq!(
+            sanitize("playback failed: decoder error"),
+            "playback failed: decoder error"
+        );
+        assert_eq!(
+            sanitize("version 0.1.0 (build 12)"),
+            "version 0.1.0 (build 12)"
+        );
     }
 
     #[test]
@@ -803,7 +837,15 @@ mod tests {
     fn masks_paths_containing_spaces() {
         let raw = r"failed to open C:\Users\Alice Smith\Private Videos\clip.mp4: access denied; also /home/bob/My Photos/pic.jpg: denied";
         let clean = sanitize(raw);
-        for secret in ["Alice", "Smith", "Private Videos", "clip.mp4", "bob", "My Photos", "pic.jpg"] {
+        for secret in [
+            "Alice",
+            "Smith",
+            "Private Videos",
+            "clip.mp4",
+            "bob",
+            "My Photos",
+            "pic.jpg",
+        ] {
             assert!(!clean.contains(secret), "path leaked: {secret}\n{clean}");
         }
         assert!(clean.contains("<redacted-path>: access denied"));

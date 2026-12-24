@@ -129,7 +129,11 @@ pub fn dash_video_variants(manifest: &str) -> Result<Vec<DashVideoVariant>> {
             bandwidth: r.bandwidth,
         })
         .collect();
-    out.sort_by(|a, b| b.height.cmp(&a.height).then_with(|| b.bandwidth.cmp(&a.bandwidth)));
+    out.sort_by(|a, b| {
+        b.height
+            .cmp(&a.height)
+            .then_with(|| b.bandwidth.cmp(&a.bandwidth))
+    });
     out.dedup_by(|a, b| a.height == b.height && a.bandwidth == b.bandwidth);
     Ok(out)
 }
@@ -202,7 +206,9 @@ pub fn measure_network_mbps(manifest: &str) -> Option<f64> {
         if crate::validate_google_url(url).is_err() {
             break;
         }
-        let Ok(resp) = client.get(url).send() else { break };
+        let Ok(resp) = client.get(url).send() else {
+            break;
+        };
         if !resp.status().is_success() {
             break;
         }
@@ -299,7 +305,8 @@ impl StreamProxy {
         // Probe bodies are owned by this playback session, so a failed start
         // or closed proxy releases them immediately instead of retaining a
         // process-wide cache.
-        let sq_cache: Arc<SqBodyCache> = Arc::new(Mutex::new((std::collections::HashMap::new(), 0)));
+        let sq_cache: Arc<SqBodyCache> =
+            Arc::new(Mutex::new((std::collections::HashMap::new(), 0)));
         // Resolve segment sizes first (non-range "sq" renditions need a probe).
         let video_lens = resolve_seg_lens(&client, video, &sq_cache)?;
         let audio_lens = match audio {
@@ -322,9 +329,10 @@ impl StreamProxy {
         if chunks.is_empty() {
             bail!("DASH manifest contains no segments");
         }
-        let total = chunks.iter().try_fold(init.len() as u64, |acc, c| {
-            acc.checked_add(c.expected_len)
-        }).ok_or_else(|| anyhow::anyhow!("DASH stream size overflow"))?;
+        let total = chunks
+            .iter()
+            .try_fold(init.len() as u64, |acc, c| acc.checked_add(c.expected_len))
+            .ok_or_else(|| anyhow::anyhow!("DASH stream size overflow"))?;
         if total > 100 * 1024 * 1024 * 1024 {
             bail!("DASH stream is unreasonably large");
         }
@@ -333,7 +341,9 @@ impl StreamProxy {
         let mut bounds = Vec::with_capacity(chunks.len());
         let mut off = init.len() as u64;
         for c in &chunks {
-            let end = off.checked_add(c.expected_len).ok_or_else(|| anyhow::anyhow!("DASH chunk offset overflow"))?;
+            let end = off
+                .checked_add(c.expected_len)
+                .ok_or_else(|| anyhow::anyhow!("DASH chunk offset overflow"))?;
             bounds.push((off, end));
             off = end;
         }
@@ -366,7 +376,13 @@ impl StreamProxy {
                 finish_download(&dl_shared, result);
             })
             .context("failed to spawn DASH downloader")?;
-        let proxy = Self::finish_setup(shared, temp_path, download_thread, video.width, video.height)?;
+        let proxy = Self::finish_setup(
+            shared,
+            temp_path,
+            download_thread,
+            video.width,
+            video.height,
+        )?;
         guard.disarm();
         Ok(proxy)
     }
@@ -569,9 +585,9 @@ fn setup_shared(temp_dir: Option<&Path>) -> Result<(Arc<Shared>, PathBuf)> {
             match opts.open(&path) {
                 Ok(f) => Some(Ok((path, f))),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
-                Err(e) => Some(Err(e).with_context(|| {
-                    format!("failed to create {}", path.display())
-                })),
+                Err(e) => {
+                    Some(Err(e).with_context(|| format!("failed to create {}", path.display())))
+                }
             }
         })
         .transpose()?
@@ -654,7 +670,8 @@ fn download_impl(shared: &Shared, path: &std::path::Path, source: &HttpSource) -
         if n == 0 {
             break;
         }
-        file.write_all(&buf[..n]).context("stream temp write failed")?;
+        file.write_all(&buf[..n])
+            .context("stream temp write failed")?;
         {
             let mut p = shared.progress.lock().unwrap();
             p.downloaded += n as u64;
@@ -780,7 +797,9 @@ fn sq_segment_dur_ms(media: &str) -> Option<u64> {
         return None;
     }
     let rest = after_seq.strip_prefix("dur/")?;
-    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(rest.len());
     let secs: f64 = rest[..end].parse().ok()?;
     if secs.is_finite() && secs > 0.0 {
         Some((secs * 1000.0).round() as u64)
@@ -824,7 +843,9 @@ fn parse_timeline(block: &str, timescale: u64, max_entries: usize) -> Vec<Timeli
         if d == 0 {
             continue;
         }
-        let repeat = r.min(max_entries.saturating_sub(1) as u64).saturating_add(1);
+        let repeat = r
+            .min(max_entries.saturating_sub(1) as u64)
+            .saturating_add(1);
         let dur = d.saturating_mul(1000) / ts;
         for k in 0..repeat {
             let off = k.saturating_mul(d);
@@ -871,22 +892,26 @@ impl DashManifest {
             let mime = attr(aset_tag, "mimeType").unwrap_or("").to_string();
             // The adaptation-set body ends at </AdaptationSet>.
             let after_tag = &after[tag_end..];
-            let body = after_tag.split("</AdaptationSet>").next().unwrap_or(after_tag);
+            let body = after_tag
+                .split("</AdaptationSet>")
+                .next()
+                .unwrap_or(after_tag);
             // Google's DASH manifests put a shared <SegmentList> (with the
             // <SegmentTimeline>) on the <AdaptationSet>, before the
             // <Representation> elements; representations only carry their
             // BaseURL, Initialization and SegmentURLs.
             let aset_header = body.split("<Representation").next().unwrap_or("");
-            let shared_timeline: Option<(String, u64)> = aset_header
-                .split("<SegmentList")
-                .nth(1)
-                .and_then(|s| {
+            let shared_timeline: Option<(String, u64)> =
+                aset_header.split("<SegmentList").nth(1).and_then(|s| {
                     let tag_end = s.find('>')?;
                     let timescale: u64 = attr(&s[..tag_end], "timescale")
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(1000);
                     let list_body = &s[tag_end + 1..];
-                    let list_body = list_body.split("</SegmentList>").next().unwrap_or(list_body);
+                    let list_body = list_body
+                        .split("</SegmentList>")
+                        .next()
+                        .unwrap_or(list_body);
                     let tl = list_body.split("<SegmentTimeline>").nth(1)?;
                     let tl = tl.split("</SegmentTimeline>").next().unwrap_or(tl);
                     Some((tl.to_string(), timescale))
@@ -903,9 +928,15 @@ impl DashManifest {
                     .next()
                     .unwrap_or(r_body_full);
                 let id = attr(rep_tag, "id").unwrap_or("").to_string();
-                let width: u32 = attr(rep_tag, "width").and_then(|v| v.parse().ok()).unwrap_or(0);
-                let height: u32 = attr(rep_tag, "height").and_then(|v| v.parse().ok()).unwrap_or(0);
-                let bandwidth: u64 = attr(rep_tag, "bandwidth").and_then(|v| v.parse().ok()).unwrap_or(0);
+                let width: u32 = attr(rep_tag, "width")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let height: u32 = attr(rep_tag, "height")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let bandwidth: u64 = attr(rep_tag, "bandwidth")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
                 let base_url = r_body
                     .split("<BaseURL>")
                     .nth(1)
@@ -962,11 +993,11 @@ impl DashManifest {
                 } else {
                     Vec::new()
                 };
-                if timeline.is_empty() {
-                    if let Some((ref tl, ts)) = shared_timeline {
-                        let n = seg_urls.len().max(1);
-                        timeline = parse_timeline(tl, ts, n);
-                    }
+                if timeline.is_empty()
+                    && let Some((ref tl, ts)) = shared_timeline
+                {
+                    let n = seg_urls.len().max(1);
+                    timeline = parse_timeline(tl, ts, n);
                 }
                 // Only single-file ("sq") renditions carry durations in their
                 // segment URLs; range-addressed segments get their timing from
@@ -1001,14 +1032,17 @@ impl DashManifest {
     }
 
     fn pick_video(&self, target_height: u32) -> Option<&DashRep> {
-        let target = if target_height == 0 { 720 } else { target_height };
-        self.usable_video_reps()
-            .min_by_key(|r| {
-                let h = if r.height == 0 { 1080 } else { r.height };
-                let diff = (h as i64 - target as i64).unsigned_abs();
-                // Prefer not exceeding the target when equally close.
-                (diff, h > target)
-            })
+        let target = if target_height == 0 {
+            720
+        } else {
+            target_height
+        };
+        self.usable_video_reps().min_by_key(|r| {
+            let h = if r.height == 0 { 1080 } else { r.height };
+            let diff = (h as i64 - target as i64).unsigned_abs();
+            // Prefer not exceeding the target when equally close.
+            (diff, h > target)
+        })
     }
 
     /// Video renditions that can start playing immediately: byte-range
@@ -1023,9 +1057,7 @@ impl DashManifest {
             .any(|r| r.is_video() && r.is_streamable() && r.range_addressed);
         self.reps
             .iter()
-            .filter(move |r| {
-                r.is_video() && r.is_streamable() && (!any_range || r.range_addressed)
-            })
+            .filter(move |r| r.is_video() && r.is_streamable() && (!any_range || r.range_addressed))
     }
 
     fn pick_audio(&self) -> Option<&DashRep> {
@@ -1091,18 +1123,26 @@ fn build_chunk_plan(
         });
         // Append the audio fragments covering the same time span as video
         // fragment i (so audio stays only a few seconds behind video).
-        let audio_until = if !video.timeline.is_empty() && !audio.timeline.is_empty() && i < video.timeline.len() {
-            let v = &video.timeline[i];
-            let vend = v.start + v.dur;
-            // Find the first audio segment whose start >= vend.
-            let mut j = next_audio;
-            while j < na && audio.timeline.get(j).map(|a| a.start < vend).unwrap_or(false) {
-                j += 1;
-            }
-            j
-        } else {
-            ((i + 1) * na) / nv.max(1)
-        };
+        let audio_until =
+            if !video.timeline.is_empty() && !audio.timeline.is_empty() && i < video.timeline.len()
+            {
+                let v = &video.timeline[i];
+                let vend = v.start + v.dur;
+                // Find the first audio segment whose start >= vend.
+                let mut j = next_audio;
+                while j < na
+                    && audio
+                        .timeline
+                        .get(j)
+                        .map(|a| a.start < vend)
+                        .unwrap_or(false)
+                {
+                    j += 1;
+                }
+                j
+            } else {
+                ((i + 1) * na) / nv.max(1)
+            };
         while next_audio < audio_until && next_audio < na {
             aseq += 1;
             chunks.push(Chunk {
@@ -1150,46 +1190,51 @@ fn resolve_seg_lens(
             out[i].store(body.len() as u64, Ordering::Relaxed);
         }
     }
-    let pending = out.iter().filter(|a| a.load(Ordering::Relaxed) == 0).count();
+    let pending = out
+        .iter()
+        .filter(|a| a.load(Ordering::Relaxed) == 0)
+        .count();
     if pending > 0 {
         let debug = std::env::var_os("LV_STREAM_DEBUG").is_some();
         let t0 = std::time::Instant::now();
         let next = AtomicUsize::new(0);
-        let workers = pending.min(SQ_PROBE_WORKERS).max(1);
+        let workers = pending.clamp(1, SQ_PROBE_WORKERS);
         thread::scope(|scope| {
             for _ in 0..workers {
-                scope.spawn(|| loop {
-                    let idx = next.fetch_add(1, Ordering::Relaxed);
-                    if idx >= n {
-                        break;
-                    }
-                    if out[idx].load(Ordering::Relaxed) != 0 {
-                        continue;
-                    }
-                    if let Ok(body) = fetch_segment_body_limited(
-                        client,
-                        &rep.seg_urls[idx],
-                        3,
-                        SQ_PROBE_MAX_SEGMENT_BYTES,
-                    ) {
-                        out[idx].store(body.len() as u64, Ordering::Relaxed);
-                        sq_cache_put(cache, &rep.seg_urls[idx], body);
+                scope.spawn(|| {
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= n {
+                            break;
+                        }
+                        if out[idx].load(Ordering::Relaxed) != 0 {
+                            continue;
+                        }
+                        if let Ok(body) = fetch_segment_body_limited(
+                            client,
+                            &rep.seg_urls[idx],
+                            3,
+                            SQ_PROBE_MAX_SEGMENT_BYTES,
+                        ) {
+                            out[idx].store(body.len() as u64, Ordering::Relaxed);
+                            sq_cache_put(cache, &rep.seg_urls[idx], body);
+                        }
                     }
                 });
             }
         });
         // Second pass: retry any missing segment sequentially (gentler on rate limits).
         for i in 0..n {
-            if out[i].load(Ordering::Relaxed) == 0 {
-                if let Ok(body) = fetch_segment_body_limited(
+            if out[i].load(Ordering::Relaxed) == 0
+                && let Ok(body) = fetch_segment_body_limited(
                     client,
                     &rep.seg_urls[i],
                     4,
                     SQ_PROBE_MAX_SEGMENT_BYTES,
-                ) {
-                    out[i].store(body.len() as u64, Ordering::Relaxed);
-                    sq_cache_put(cache, &rep.seg_urls[i], body);
-                }
+                )
+            {
+                out[i].store(body.len() as u64, Ordering::Relaxed);
+                sq_cache_put(cache, &rep.seg_urls[i], body);
             }
         }
         if debug {
@@ -1201,7 +1246,7 @@ fn resolve_seg_lens(
         }
     }
     let lens: Vec<u64> = out.iter().map(|a| a.load(Ordering::Relaxed)).collect();
-    if lens.iter().any(|&l| l == 0) {
+    if lens.contains(&0) {
         let missing: Vec<usize> = lens
             .iter()
             .enumerate()
@@ -1232,16 +1277,16 @@ fn fetch_segment_body_limited(
             Ok(resp) => {
                 let status = resp.status();
                 if status.is_success() {
-                    if let Some(len) = resp.content_length() {
-                        if len > max_bytes {
-                            last_err = Some(anyhow::anyhow!(
-                                "segment is too large to probe ({len} bytes, limit {max_bytes})"
-                            ));
-                            if attempt + 1 < attempts.max(1) {
-                                thread::sleep(Duration::from_millis(150 * (attempt as u64 + 1)));
-                            }
-                            continue;
+                    if let Some(len) = resp.content_length()
+                        && len > max_bytes
+                    {
+                        last_err = Some(anyhow::anyhow!(
+                            "segment is too large to probe ({len} bytes, limit {max_bytes})"
+                        ));
+                        if attempt + 1 < attempts.max(1) {
+                            thread::sleep(Duration::from_millis(150 * (attempt as u64 + 1)));
                         }
+                        continue;
                     }
                     let mut body = Vec::new();
                     match resp
@@ -1304,11 +1349,14 @@ fn top_boxes(data: &[u8]) -> Vec<([u8; 4], usize, usize)> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     while pos.checked_add(8).is_some_and(|p| p <= data.len()) {
-        let size32 = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        let size32 =
+            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
         let mut typ = [0u8; 4];
         typ.copy_from_slice(&data[pos + 4..pos + 8]);
         let (size, header) = if size32 == 1 {
-            let Some(hdr_end) = pos.checked_add(16) else { break };
+            let Some(hdr_end) = pos.checked_add(16) else {
+                break;
+            };
             if hdr_end > data.len() {
                 break;
             }
@@ -1327,7 +1375,9 @@ fn top_boxes(data: &[u8]) -> Vec<([u8; 4], usize, usize)> {
         if size < header {
             break;
         }
-        let Some(end) = pos.checked_add(size) else { break };
+        let Some(end) = pos.checked_add(size) else {
+            break;
+        };
         if end > data.len() {
             break;
         }
@@ -1402,7 +1452,11 @@ fn patch_tkhd_track_id(trak: &mut [u8], track_id: u32) {
     for (t, s, _e) in child_boxes(trak) {
         if &t == b"tkhd" && s + 8 + 4 + 4 <= trak.len() {
             let version = trak[s + 8];
-            let off = if version == 1 { s + 8 + 4 + 16 } else { s + 8 + 4 + 8 };
+            let off = if version == 1 {
+                s + 8 + 4 + 16
+            } else {
+                s + 8 + 4 + 8
+            };
             write_be32(trak, off, track_id);
         }
     }
@@ -1559,16 +1613,14 @@ fn patch_mvhd_duration(mvhd: &mut [u8], duration_ms: u64) {
         if mvhd.len() < 40 {
             return;
         }
-        let timescale =
-            u32::from_be_bytes([mvhd[28], mvhd[29], mvhd[30], mvhd[31]]) as u64;
+        let timescale = u32::from_be_bytes([mvhd[28], mvhd[29], mvhd[30], mvhd[31]]) as u64;
         if timescale == 0 {
             return;
         }
         let dur = (duration_ms as u128 * timescale as u128 / 1000) as u64;
         mvhd[32..40].copy_from_slice(&dur.to_be_bytes());
     } else {
-        let timescale =
-            u32::from_be_bytes([mvhd[20], mvhd[21], mvhd[22], mvhd[23]]) as u64;
+        let timescale = u32::from_be_bytes([mvhd[20], mvhd[21], mvhd[22], mvhd[23]]) as u64;
         if timescale == 0 {
             return;
         }
@@ -1619,32 +1671,33 @@ fn combine_init(
     // Audio trak + trex (track id 2).
     let mut audio_trak: Option<Vec<u8>> = None;
     let mut audio_trex: Option<Vec<u8>> = None;
-    if let Some(ai) = audio_init {
-        if let Some(a_moov) = find_box(ai, b"moov") {
-            let audio_movie_timescale = child_boxes(a_moov)
-                .into_iter()
-                .find(|(t, _, _)| t == b"mvhd")
-                .and_then(|(_, s, e)| mvhd_timescale(&a_moov[s..e]));
-            for (t, s, e) in child_boxes(a_moov) {
-                let raw = &a_moov[s..e];
-                if &t == b"trak" && audio_trak.is_none() {
-                    let mut trak = strip_child_boxes(raw, &[b"edts"]);
-                    patch_tkhd_track_id(&mut trak, 2);
-                    zero_mdhd_duration(&mut trak);
-                    patch_audio_trak_duration(
-                        &mut trak,
-                        duration_ms,
-                        movie_timescale,
-                        audio_movie_timescale,
-                    );
-                    audio_trak = Some(trak);
-                } else if &t == b"mvex" && audio_trex.is_none() {
-                    if let Some(trex) = find_box(raw, b"trex") {
-                        let mut trex = trex.to_vec();
-                        patch_trex_track_id(&mut trex, 2);
-                        audio_trex = Some(trex);
-                    }
-                }
+    if let Some(ai) = audio_init
+        && let Some(a_moov) = find_box(ai, b"moov")
+    {
+        let audio_movie_timescale = child_boxes(a_moov)
+            .into_iter()
+            .find(|(t, _, _)| t == b"mvhd")
+            .and_then(|(_, s, e)| mvhd_timescale(&a_moov[s..e]));
+        for (t, s, e) in child_boxes(a_moov) {
+            let raw = &a_moov[s..e];
+            if &t == b"trak" && audio_trak.is_none() {
+                let mut trak = strip_child_boxes(raw, &[b"edts"]);
+                patch_tkhd_track_id(&mut trak, 2);
+                zero_mdhd_duration(&mut trak);
+                patch_audio_trak_duration(
+                    &mut trak,
+                    duration_ms,
+                    movie_timescale,
+                    audio_movie_timescale,
+                );
+                audio_trak = Some(trak);
+            } else if &t == b"mvex"
+                && audio_trex.is_none()
+                && let Some(trex) = find_box(raw, b"trex")
+            {
+                let mut trex = trex.to_vec();
+                patch_trex_track_id(&mut trex, 2);
+                audio_trex = Some(trex);
             }
         }
     }
@@ -1769,7 +1822,7 @@ fn mark_file_sparse(file: &std::fs::File) -> std::io::Result<()> {
     let mut returned = 0u32;
     let ok = unsafe {
         DeviceIoControl(
-            file.as_raw_handle() as *mut core::ffi::c_void,
+            file.as_raw_handle(),
             FSCTL_SET_SPARSE,
             std::ptr::null_mut(),
             0,
@@ -1885,15 +1938,18 @@ fn dash_download_loop(
             });
         if spawned.is_err() {
             *in_flight = in_flight.saturating_sub(1);
-            let _ = tx.send((idx, Err(anyhow::anyhow!("failed to spawn fragment fetch worker"))));
+            let _ = tx.send((
+                idx,
+                Err(anyhow::anyhow!("failed to spawn fragment fetch worker")),
+            ));
         }
     };
 
     // Fetch the last chunks first so the player's tail probe succeeds
     // immediately.
     let tail_start = chunks.len().saturating_sub(DASH_TAIL_PREFETCH);
+    scheduled[tail_start..].fill(true);
     for idx in tail_start..chunks.len() {
-        scheduled[idx] = true;
         spawn_fetch(idx, &mut in_flight);
     }
 
@@ -1942,7 +1998,10 @@ fn dash_download_loop(
         })?;
         const MAX_DASH_CHUNK_BYTES: u64 = 256 * 1024 * 1024;
         if chunk.expected_len > MAX_DASH_CHUNK_BYTES {
-            bail!("DASH fragment is unreasonably large ({} bytes)", chunk.expected_len);
+            bail!(
+                "DASH fragment is unreasonably large ({} bytes)",
+                chunk.expected_len
+            );
         }
         let expected = chunk.expected_len as usize;
         if bytes.len() != expected {
@@ -2032,12 +2091,13 @@ fn accept_loop(
                 let guard_shared = Arc::clone(&shared);
                 let p = path.clone();
                 let ep = Arc::clone(&expected_path);
-                let spawned = thread::Builder::new()
-                    .name("lv-stream-conn".into())
-                    .spawn(move || {
-                        let _guard = ActiveConnectionGuard(guard_shared);
-                        let _ = handle_connection(stream, &sh, &p, &ep, port);
-                    });
+                let spawned =
+                    thread::Builder::new()
+                        .name("lv-stream-conn".into())
+                        .spawn(move || {
+                            let _guard = ActiveConnectionGuard(guard_shared);
+                            let _ = handle_connection(stream, &sh, &p, &ep, port);
+                        });
                 if spawned.is_err() {
                     shared.connections.fetch_sub(1, Ordering::SeqCst);
                 }
@@ -2251,7 +2311,8 @@ fn handle_connection(
         return Ok(());
     }
 
-    let mut file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let mut file =
+        File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     file.seek(SeekFrom::Start(start))?;
     let mut remaining = len;
     let mut offset = start;
@@ -2279,10 +2340,7 @@ fn handle_connection(
             // Player closed the connection (seek/abort); the download keeps
             // running for the next request.
             if debug {
-                eprintln!(
-                    "[proxy {:.2}] client closed at offset {offset}",
-                    ts()
-                );
+                eprintln!("[proxy {:.2}] client closed at offset {offset}", ts());
             }
             break;
         }
@@ -2303,7 +2361,10 @@ fn handle_connection(
 fn ts() -> f64 {
     use std::sync::OnceLock;
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
 }
 
 /// Helper used by tests/examples: build a proxy for a prepared URL + bearer.
@@ -2385,7 +2446,10 @@ mod tests {
         assert_eq!(mpd.pick_video(360).map(|r| r.id.as_str()), Some("136"));
         assert_eq!(v360.id, "134");
         assert!(!v360.range_addressed);
-        assert_eq!(v360.seg_urls, vec!["https://example.test/v360/sq/1/dur/5.005"]);
+        assert_eq!(
+            v360.seg_urls,
+            vec!["https://example.test/v360/sq/1/dur/5.005"]
+        );
         assert_eq!(v360.seg_lens, vec![0]);
         assert_eq!(v360.timeline.len(), 1);
         assert_eq!(v360.timeline[0].dur, 5005);
@@ -2489,11 +2553,36 @@ mod tests {
     #[test]
     fn auto_quality_picks_rendition_for_measured_speed() {
         let variants = vec![
-            DashVideoVariant { id: "137".into(), width: 1920, height: 1080, bandwidth: 7_699_999 },
-            DashVideoVariant { id: "136".into(), width: 1280, height: 720, bandwidth: 4_106_666 },
-            DashVideoVariant { id: "135".into(), width: 854, height: 480, bandwidth: 2_054_936 },
-            DashVideoVariant { id: "134".into(), width: 640, height: 360, bandwidth: 1_119_999 },
-            DashVideoVariant { id: "133".into(), width: 426, height: 240, bandwidth: 429_550 },
+            DashVideoVariant {
+                id: "137".into(),
+                width: 1920,
+                height: 1080,
+                bandwidth: 7_699_999,
+            },
+            DashVideoVariant {
+                id: "136".into(),
+                width: 1280,
+                height: 720,
+                bandwidth: 4_106_666,
+            },
+            DashVideoVariant {
+                id: "135".into(),
+                width: 854,
+                height: 480,
+                bandwidth: 2_054_936,
+            },
+            DashVideoVariant {
+                id: "134".into(),
+                width: 640,
+                height: 360,
+                bandwidth: 1_119_999,
+            },
+            DashVideoVariant {
+                id: "133".into(),
+                width: 426,
+                height: 240,
+                bandwidth: 429_550,
+            },
         ];
         // No measurement -> fallback target.
         assert_eq!(auto_pick_height(&variants, None, 720), 720);
@@ -2516,7 +2605,10 @@ mod tests {
     #[test]
     fn sq_segment_duration_parsing() {
         assert_eq!(sq_segment_dur_ms("sq/1/dur/5.005"), Some(5005));
-        assert_eq!(sq_segment_dur_ms("https://e.test/x/sq/12/dur/9.985"), Some(9985));
+        assert_eq!(
+            sq_segment_dur_ms("https://e.test/x/sq/12/dur/9.985"),
+            Some(9985)
+        );
         assert_eq!(sq_segment_dur_ms("sq/1/dur/5.005/extra"), Some(5005));
         assert_eq!(sq_segment_dur_ms("range/0-100"), None);
         assert_eq!(sq_segment_dur_ms("sq/1/dur/"), None);
@@ -2570,7 +2662,10 @@ mod tests {
             v
         });
         let mvex = box_bytes(b"mvex", &[mehd.clone(), trex.clone()].concat());
-        let moov = box_bytes(b"moov", &[full_box(b"mvhd", &mvhd_payload), trak.clone(), mvex].concat());
+        let moov = box_bytes(
+            b"moov",
+            &[full_box(b"mvhd", &mvhd_payload), trak.clone(), mvex].concat(),
+        );
         let ftyp = box_bytes(b"ftyp", b"iso5\0\0\0\0iso5");
         let init = [ftyp.clone(), moov].concat();
 
@@ -2584,7 +2679,10 @@ mod tests {
         assert_eq!(kid_types, vec![b"mvhd", b"trak", b"trak", b"mvex"]);
         // mvhd.next_track_ID == 3
         let (_, ms, _) = kids[0];
-        assert_eq!(u32::from_be_bytes(moov[ms + 8 + 96..ms + 8 + 100].try_into().unwrap()), 3);
+        assert_eq!(
+            u32::from_be_bytes(moov[ms + 8 + 96..ms + 8 + 100].try_into().unwrap()),
+            3
+        );
         // mvhd.duration == 60000ms in the movie timescale (24000 -> 1_440_000)
         assert_eq!(
             u32::from_be_bytes(moov[ms + 8 + 16..ms + 8 + 20].try_into().unwrap()),
@@ -2594,11 +2692,25 @@ mod tests {
         let (_, t1s, t1e) = kids[1];
         let t1 = child_boxes(&moov[t1s..t1e]);
         let (_, ks, _) = t1[0];
-        assert_eq!(u32::from_be_bytes(moov[t1s + ks + 8 + 12..t1s + ks + 8 + 16].try_into().unwrap()), 1);
+        assert_eq!(
+            u32::from_be_bytes(
+                moov[t1s + ks + 8 + 12..t1s + ks + 8 + 16]
+                    .try_into()
+                    .unwrap()
+            ),
+            1
+        );
         let (_, t2s, t2e) = kids[2];
         let t2 = child_boxes(&moov[t2s..t2e]);
         let (_, ks, _) = t2[0];
-        assert_eq!(u32::from_be_bytes(moov[t2s + ks + 8 + 12..t2s + ks + 8 + 16].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_be_bytes(
+                moov[t2s + ks + 8 + 12..t2s + ks + 8 + 16]
+                    .try_into()
+                    .unwrap()
+            ),
+            2
+        );
         // mvex: mehd, trex(1), trex(2)
         let (_, xs, xe) = kids[3];
         let mx = child_boxes(&moov[xs..xe]);
@@ -2606,8 +2718,14 @@ mod tests {
         assert_eq!(mx_types, vec![b"mehd", b"trex", b"trex"]);
         let (_, r1s, _) = mx[1];
         let (_, r2s, _) = mx[2];
-        assert_eq!(u32::from_be_bytes(moov[xs + r1s + 12..xs + r1s + 16].try_into().unwrap()), 1);
-        assert_eq!(u32::from_be_bytes(moov[xs + r2s + 12..xs + r2s + 16].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_be_bytes(moov[xs + r1s + 12..xs + r1s + 16].try_into().unwrap()),
+            1
+        );
+        assert_eq!(
+            u32::from_be_bytes(moov[xs + r2s + 12..xs + r2s + 16].try_into().unwrap()),
+            2
+        );
     }
 
     #[test]
@@ -2630,12 +2748,18 @@ mod tests {
         let moof = find_box(&seg, b"moof").unwrap();
         let kids = child_boxes(moof);
         let (_, fs, _) = kids[0];
-        assert_eq!(u32::from_be_bytes(moof[fs + 12..fs + 16].try_into().unwrap()), 7);
+        assert_eq!(
+            u32::from_be_bytes(moof[fs + 12..fs + 16].try_into().unwrap()),
+            7
+        );
         let (_, ts, te) = kids[1];
         let traf = &moof[ts..te];
         let tk = child_boxes(traf);
         let (_, hs, _) = tk[0];
-        assert_eq!(u32::from_be_bytes(traf[hs + 12..hs + 16].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_be_bytes(traf[hs + 12..hs + 16].try_into().unwrap()),
+            2
+        );
     }
 
     #[test]
@@ -2665,7 +2789,10 @@ mod tests {
         assert!(crate::is_loopback_host("127.0.0.1", 1234));
         assert!(!crate::is_loopback_host("127.0.0.1:9999", 1234));
         assert!(!crate::is_loopback_host("evil.example:1234", 1234));
-        assert!(!crate::is_loopback_host("127.0.0.1.evil.example:1234", 1234));
+        assert!(!crate::is_loopback_host(
+            "127.0.0.1.evil.example:1234",
+            1234
+        ));
         assert!(!crate::is_loopback_host("user@127.0.0.1:1234", 1234));
         assert!(!crate::is_loopback_host("", 1234));
     }
@@ -2710,12 +2837,24 @@ mod tests {
         assert_eq!(
             v.timeline,
             vec![
-                TimelineEntry { start: 0, dur: 5067 },
-                TimelineEntry { start: 5067, dur: 5066 },
+                TimelineEntry {
+                    start: 0,
+                    dur: 5067
+                },
+                TimelineEntry {
+                    start: 5067,
+                    dur: 5066
+                },
             ]
         );
         let a = mpd.reps.iter().find(|r| r.id == "140").unwrap();
-        assert_eq!(a.timeline, vec![TimelineEntry { start: 0, dur: 9985 }]);
+        assert_eq!(
+            a.timeline,
+            vec![TimelineEntry {
+                start: 0,
+                dur: 9985
+            }]
+        );
         // Audio fragment 0 (0..9.985 s) is placed right after the first video
         // fragment (0..5.067 s) instead of piling up by segment index, so
         // fragments at any byte offset in the assembled file are at roughly
@@ -2738,14 +2877,29 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                TimelineEntry { start: 0, dur: 1000 },
-                TimelineEntry { start: 1000, dur: 1000 },
-                TimelineEntry { start: 2000, dur: 500 },
+                TimelineEntry {
+                    start: 0,
+                    dur: 1000
+                },
+                TimelineEntry {
+                    start: 1000,
+                    dur: 1000
+                },
+                TimelineEntry {
+                    start: 2000,
+                    dur: 500
+                },
             ]
         );
         let tl = r#"<S d="5067"/><S d="5066"/>"#;
         let out = parse_timeline(tl, 1000, 10);
-        assert_eq!(out[1], TimelineEntry { start: 5067, dur: 5066 });
+        assert_eq!(
+            out[1],
+            TimelineEntry {
+                start: 5067,
+                dur: 5066
+            }
+        );
     }
 
     #[test]
@@ -2754,7 +2908,12 @@ mod tests {
         let custom = dir.path().join("nested").join("tmp");
         let (_shared, path) = setup_shared(Some(&custom)).unwrap();
         assert_eq!(path.parent(), Some(custom.as_path()));
-        assert!(path.file_name().unwrap().to_string_lossy().starts_with("lv_stream_"));
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("lv_stream_")
+        );
         assert!(path.exists());
         remove_temp_with_retry(&path);
         assert!(!path.exists());

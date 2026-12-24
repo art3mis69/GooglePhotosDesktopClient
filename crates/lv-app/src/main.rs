@@ -72,8 +72,16 @@ fn main() {
     let is_cli = matches!(
         first,
         Some(
-            "list" | "search" | "albums" | "download" | "version" | "help" | "--help" | "-h"
-                | "--version" | "-V"
+            "list"
+                | "search"
+                | "albums"
+                | "download"
+                | "version"
+                | "help"
+                | "--help"
+                | "-h"
+                | "--version"
+                | "-V"
         )
     );
     if is_cli {

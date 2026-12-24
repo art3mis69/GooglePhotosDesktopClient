@@ -135,11 +135,13 @@ impl LibraryDb {
     /// Replace the complete tag list of an item.
     pub fn set_item_tags(&mut self, item_key: &str, tags: &[String]) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM item_tags WHERE item_key = ?1", params![item_key])?;
+        tx.execute(
+            "DELETE FROM item_tags WHERE item_key = ?1",
+            params![item_key],
+        )?;
         {
-            let mut stmt = tx.prepare(
-                "INSERT OR IGNORE INTO item_tags (item_key, tag) VALUES (?1, ?2)",
-            )?;
+            let mut stmt =
+                tx.prepare("INSERT OR IGNORE INTO item_tags (item_key, tag) VALUES (?1, ?2)")?;
             for tag in tags {
                 let tag = tag.trim();
                 if !tag.is_empty() {
@@ -162,8 +164,10 @@ impl LibraryDb {
                 )?;
             }
             None => {
-                self.conn
-                    .execute("DELETE FROM item_categories WHERE item_key = ?1", params![item_key])?;
+                self.conn.execute(
+                    "DELETE FROM item_categories WHERE item_key = ?1",
+                    params![item_key],
+                )?;
             }
         }
         Ok(())
@@ -171,15 +175,18 @@ impl LibraryDb {
 
     /// Reconciles scanned files for a single folder root against the index.
     /// Only inserts new rows, updates rows whose size or mtime changed, and removes missing files.
-    pub fn sync_folder(&mut self, folder_root: &Path, scanned: &[ScannedFile]) -> Result<ScanStats> {
+    pub fn sync_folder(
+        &mut self,
+        folder_root: &Path,
+        scanned: &[ScannedFile],
+    ) -> Result<ScanStats> {
         let root_str = path_to_db(folder_root);
         let tx = self.conn.transaction()?;
 
         let mut existing: HashMap<String, (u64, i64, i64)> = HashMap::new();
         {
-            let mut stmt = tx.prepare(
-                "SELECT path, size, mtime, mtime_ns FROM media WHERE folder_root = ?1",
-            )?;
+            let mut stmt =
+                tx.prepare("SELECT path, size, mtime, mtime_ns FROM media WHERE folder_root = ?1")?;
             let rows = stmt.query_map(params![root_str], |row| {
                 let p: String = row.get(0)?;
                 let s: i64 = row.get(1)?;
@@ -376,4 +383,3 @@ fn row_to_media_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         metadata_checked: checked != 0,
     })
 }
-

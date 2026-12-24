@@ -37,8 +37,19 @@ pub struct WallLayout {
 
 impl WallLayout {
     /// Returns deduplicated indices into `self.tiles` intersecting `[scroll_y - overscan, scroll_y + viewport_h + overscan]`.
-    pub fn visible_tile_indices(&self, scroll_y: f32, viewport_h: f32, overscan: f32) -> Vec<usize> {
-        let range = visible_band_range(scroll_y, viewport_h, overscan, self.band_height, self.bands.len());
+    pub fn visible_tile_indices(
+        &self,
+        scroll_y: f32,
+        viewport_h: f32,
+        overscan: f32,
+    ) -> Vec<usize> {
+        let range = visible_band_range(
+            scroll_y,
+            viewport_h,
+            overscan,
+            self.band_height,
+            self.bands.len(),
+        );
         let mut seen = vec![false; self.tiles.len()];
         let mut out = Vec::new();
         for band_idx in range {
@@ -98,11 +109,11 @@ pub fn compute_wall_layout(
     let mut groups: Vec<(MonthKey, Vec<usize>)> = Vec::new();
     for (idx, item) in items.iter().enumerate() {
         let mk = item.month_key();
-        if let Some((last_mk, idxs)) = groups.last_mut() {
-            if *last_mk == mk {
-                idxs.push(idx);
-                continue;
-            }
+        if let Some((last_mk, idxs)) = groups.last_mut()
+            && *last_mk == mk
+        {
+            idxs.push(idx);
+            continue;
         }
         groups.push((mk, vec![idx]));
     }
@@ -186,11 +197,12 @@ pub fn compute_wall_layout(
         let end_band = ((tile.y + tile.height) / layout.band_height)
             .floor()
             .max(0.0) as usize;
-        for band in start_band.min(band_count - 1)..=end_band.min(band_count - 1) {
-            layout.bands[band].push(tile_idx);
+        let first_band = start_band.min(band_count - 1);
+        let last_band = end_band.min(band_count - 1);
+        for band in layout.bands.iter_mut().take(last_band + 1).skip(first_band) {
+            band.push(tile_idx);
         }
     }
 
     layout
 }
-

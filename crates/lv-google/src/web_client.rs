@@ -74,16 +74,18 @@ impl WebClient {
             })
             .context("GET photos.google.com failed")?;
         if !resp.status().is_success() {
-            lv_log::warn("api", &format!("photos.google.com returned HTTP {}", resp.status()));
+            lv_log::warn(
+                "api",
+                &format!("photos.google.com returned HTTP {}", resp.status()),
+            );
             anyhow::bail!("photos.google.com returned HTTP {}", resp.status());
         }
         let final_url = resp.url().clone();
-        let body = read_text_limited(resp, 8 * 1024 * 1024)
-            .context("reading photos.google.com body")?;
+        let body =
+            read_text_limited(resp, 8 * 1024 * 1024).context("reading photos.google.com body")?;
 
         let doc = Html::parse_document(&body);
-        let sel = Selector::parse(r#"script[data-id="_gd"]"#)
-            .expect("static selector is valid");
+        let sel = Selector::parse(r#"script[data-id="_gd"]"#).expect("static selector is valid");
         let script = doc
             .select(&sel)
             .next()
@@ -92,7 +94,9 @@ impl WebClient {
             .collect::<String>();
 
         // Strip "window.WIZ_global_data = " prefix and trailing ";"
-        let json_start = script.find('{').context("WIZ_global_data has no JSON object")?;
+        let json_start = script
+            .find('{')
+            .context("WIZ_global_data has no JSON object")?;
         let json_str = script[json_start..].trim().trim_end_matches(';').trim();
         let map: HashMap<String, Value> =
             serde_json::from_str(json_str).context("failed to parse WIZ_global_data JSON")?;
@@ -106,7 +110,11 @@ impl WebClient {
 
         // Derive base_path from the redirect URL (e.g. /u/1/ for multi-account sessions).
         let base_path = final_url.path().to_string();
-        let base_path = if base_path.is_empty() { "/".to_string() } else { base_path };
+        let base_path = if base_path.is_empty() {
+            "/".to_string()
+        } else {
+            base_path
+        };
 
         Ok(WizGlobalData {
             f_sid: get_str("FdrFJe")?,
@@ -122,9 +130,7 @@ impl WebClient {
         // We use the rpcid as the payload_id for simplicity.
         let inner: Vec<Value> = payloads
             .iter()
-            .map(|(rpcid, data)| {
-                serde_json::json!([rpcid, data, null, rpcid])
-            })
+            .map(|(rpcid, data)| serde_json::json!([rpcid, data, null, rpcid]))
             .collect();
         let f_req = serde_json::to_string(&[inner]).expect("serialization never fails");
 
@@ -145,10 +151,7 @@ impl WebClient {
                 ("bl", self.wiz.bl.clone()),
                 ("rt", "c".to_string()),
             ])
-            .form(&[
-                ("f.req", f_req.as_str()),
-                ("at", self.wiz.at.as_str()),
-            ])
+            .form(&[("f.req", f_req.as_str()), ("at", self.wiz.at.as_str())])
             .send()
             .map_err(|e| {
                 lv_log::error("api", &format!("batchexecute POST failed: {e}"));
@@ -157,7 +160,10 @@ impl WebClient {
             .context("batchexecute POST failed")?;
 
         if !resp.status().is_success() {
-            lv_log::warn("api", &format!("batchexecute returned HTTP {}", resp.status()));
+            lv_log::warn(
+                "api",
+                &format!("batchexecute returned HTTP {}", resp.status()),
+            );
             bail!("batchexecute returned HTTP {}", resp.status());
         }
         read_text_limited(resp, 64 * 1024 * 1024)
@@ -180,7 +186,11 @@ impl WebClient {
                 continue;
             };
             // Structure: [[rpcid, response_data_json_str, null, null, ...], status, payload_id, ...]
-            let Some(inner_arr) = outer.as_array().and_then(|a| a.first()).and_then(|v| v.as_array()) else {
+            let Some(inner_arr) = outer
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_array())
+            else {
                 continue;
             };
             let Some(rpcid) = inner_arr.get(1).and_then(|v| v.as_str()) else {
@@ -224,8 +234,9 @@ impl WebClient {
 
     /// Fetch a fresh base_url for a single item using rpcid `VrseUb`.
     fn fetch_item_info(&self, media_key: &str) -> Result<Value> {
-        let payload_data = serde_json::to_string(&serde_json::json!([media_key, null, null, null, null]))
-            .expect("serialization never fails");
+        let payload_data =
+            serde_json::to_string(&serde_json::json!([media_key, null, null, null, null]))
+                .expect("serialization never fails");
         let body = self.send_rpc(&[("VrseUb", &payload_data)])?;
         let mut responses = Self::parse_rpc_response(&body);
         responses
@@ -238,10 +249,9 @@ impl GphotosClient for WebClient {
     fn list_page(&mut self, page_id: Option<&str>) -> Result<(Vec<GpItem>, Option<String>)> {
         // Payload: [page_id, null, 500, null, 1, 3]
         // source 3 = "both library and archive"
-        let payload = serde_json::to_string(
-            &serde_json::json!([page_id, null, 500i64, null, 1, 3])
-        )
-        .expect("serialization never fails");
+        let payload =
+            serde_json::to_string(&serde_json::json!([page_id, null, 500i64, null, 1, 3]))
+                .expect("serialization never fails");
 
         let body = self.send_rpc(&[("lcxiM", &payload)])?;
         let mut responses = Self::parse_rpc_response(&body);
@@ -258,9 +268,7 @@ impl GphotosClient for WebClient {
         // data[1] = download_url (image)
         // data[0][1][0] = base_url (thumbnail prefix)
         // data[0][15]["76647426"][0] = video_duration (non-null for videos)
-        let is_video = data
-            .pointer("/0/15/76647426/0")
-            .is_some();
+        let is_video = data.pointer("/0/15/76647426/0").is_some();
 
         let base_url = data
             .pointer("/0/1/0")
@@ -289,15 +297,12 @@ impl GphotosClient for WebClient {
 // Cookie loading (Netscape cookies.txt format)
 // ---------------------------------------------------------------------------
 
-fn read_text_limited(
-    resp: reqwest::blocking::Response,
-    max_bytes: u64,
-) -> Result<String> {
+fn read_text_limited(resp: reqwest::blocking::Response, max_bytes: u64) -> Result<String> {
     use std::io::Read as _;
-    if let Some(len) = resp.content_length() {
-        if len > max_bytes {
-            bail!("response is too large ({len} bytes)");
-        }
+    if let Some(len) = resp.content_length()
+        && len > max_bytes
+    {
+        bail!("response is too large ({len} bytes)");
     }
     let mut text = String::new();
     resp.take(max_bytes.saturating_add(1))
@@ -374,7 +379,10 @@ fn load_cookies_into_jar(path: &Path, jar: &Jar) -> Result<()> {
     }
 
     if loaded == 0 {
-        bail!("no cookies loaded from {} — check that it is a valid Netscape cookies.txt file", path.display());
+        bail!(
+            "no cookies loaded from {} — check that it is a valid Netscape cookies.txt file",
+            path.display()
+        );
     }
     Ok(())
 }
@@ -493,19 +501,31 @@ pub fn strip_url_params(url: &str) -> &str {
 mod tests {
     use super::*;
 
-    fn make_item(media_key: &str, base_url: &str, w: u64, h: u64, ts: i64, dur: Option<u64>) -> Value {
+    fn make_item(
+        media_key: &str,
+        base_url: &str,
+        w: u64,
+        h: u64,
+        ts: i64,
+        dur: Option<u64>,
+    ) -> Value {
         let mut last: serde_json::Map<String, Value> = serde_json::Map::new();
         if let Some(d) = dur {
-            last.insert(
-                "76647426".to_string(),
-                serde_json::json!([d]),
-            );
+            last.insert("76647426".to_string(), serde_json::json!([d]));
         }
         serde_json::json!([
             media_key,
             [base_url, w, h],
             ts,
-            null, null, null, null, null, null, null, null, null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
             Value::Object(last)
         ])
     }
@@ -524,7 +544,14 @@ mod tests {
 
     #[test]
     fn parse_photo_item() {
-        let d = make_item("key123", "https://lh3.googleusercontent.com/p/ABC", 4000, 3000, 1_714_521_600, None);
+        let d = make_item(
+            "key123",
+            "https://lh3.googleusercontent.com/p/ABC",
+            4000,
+            3000,
+            1_714_521_600,
+            None,
+        );
         let item = parse_library_item(&d).unwrap();
         assert_eq!(item.media_key, "key123");
         assert_eq!(item.base_url, "https://lh3.googleusercontent.com/p/ABC");
@@ -553,7 +580,14 @@ mod tests {
     #[test]
     fn parse_microsecond_timestamp() {
         // Web API sometimes returns microseconds
-        let d = make_item("k", "https://lh3.googleusercontent.com/p/X", 100, 100, 1_714_521_600_000_000, None);
+        let d = make_item(
+            "k",
+            "https://lh3.googleusercontent.com/p/X",
+            100,
+            100,
+            1_714_521_600_000_000,
+            None,
+        );
         let item = parse_library_item(&d).unwrap();
         assert_eq!(item.timestamp, 1_714_521_600);
     }
@@ -563,25 +597,58 @@ mod tests {
         let item = GpItem {
             media_key: "k".into(),
             base_url: "https://lh3.googleusercontent.com/p/ABC".into(),
-            width: 100, height: 100,
-            timestamp: 0, is_video: false,
-            video_duration_ms: None, filename: None,
-            direct_video_url: None, auth_thumb_url: None,
-            dedup_key: String::new(), caption: None, size_bytes: 0,
-            is_favorite: false, is_archived: false, is_locked: false,
-            is_original_quality: false, location_name: None, origin: String::new(),
+            width: 100,
+            height: 100,
+            timestamp: 0,
+            is_video: false,
+            video_duration_ms: None,
+            filename: None,
+            direct_video_url: None,
+            auth_thumb_url: None,
+            dedup_key: String::new(),
+            caption: None,
+            size_bytes: 0,
+            is_favorite: false,
+            is_archived: false,
+            is_locked: false,
+            is_original_quality: false,
+            location_name: None,
+            origin: String::new(),
             collection_key: String::new(),
-        is_canonical: true,
+            is_canonical: true,
         };
-        assert_eq!(item.thumbnail_url(), "https://lh3.googleusercontent.com/p/ABC=w384-h384");
-        assert_eq!(item.download_image_url(), "https://lh3.googleusercontent.com/p/ABC=d");
-        assert_eq!(item.download_video_url(), "https://lh3.googleusercontent.com/p/ABC=dv");
+        assert_eq!(
+            item.thumbnail_url(),
+            "https://lh3.googleusercontent.com/p/ABC=w384-h384"
+        );
+        assert_eq!(
+            item.download_image_url(),
+            "https://lh3.googleusercontent.com/p/ABC=d"
+        );
+        assert_eq!(
+            item.download_video_url(),
+            "https://lh3.googleusercontent.com/p/ABC=dv"
+        );
     }
 
     #[test]
     fn parse_library_page_extracts_items_and_next_page() {
-        let item1 = make_item("k1", "https://lh3.googleusercontent.com/p/A", 100, 100, 1_000_000, None);
-        let item2 = make_item("k2", "https://lh3.googleusercontent.com/p/B", 200, 200, 2_000_000, Some(5000));
+        let item1 = make_item(
+            "k1",
+            "https://lh3.googleusercontent.com/p/A",
+            100,
+            100,
+            1_000_000,
+            None,
+        );
+        let item2 = make_item(
+            "k2",
+            "https://lh3.googleusercontent.com/p/B",
+            200,
+            200,
+            2_000_000,
+            Some(5000),
+        );
         let data = serde_json::json!([[item1, item2], "next_token_xyz"]);
         let (items, next) = WebClient::parse_library_page(&data);
         assert_eq!(items.len(), 2);
@@ -593,7 +660,14 @@ mod tests {
 
     #[test]
     fn parse_library_page_no_next_page() {
-        let item1 = make_item("k1", "https://lh3.googleusercontent.com/p/A", 100, 100, 1_000_000, None);
+        let item1 = make_item(
+            "k1",
+            "https://lh3.googleusercontent.com/p/A",
+            100,
+            100,
+            1_000_000,
+            None,
+        );
         let data = serde_json::json!([[item1], null]);
         let (items, next) = WebClient::parse_library_page(&data);
         assert_eq!(items.len(), 1);

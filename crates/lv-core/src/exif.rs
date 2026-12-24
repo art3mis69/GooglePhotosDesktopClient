@@ -18,11 +18,12 @@ pub fn read_exif_date_and_dims(path: &Path) -> MediaMetadata {
         return meta;
     }
 
-    if let Ok(size) = imagesize::size(path) {
-        if size.width > 0 && size.height > 0 {
-            meta.width = Some(size.width as u32);
-            meta.height = Some(size.height as u32);
-        }
+    if let Ok(size) = imagesize::size(path)
+        && size.width > 0
+        && size.height > 0
+    {
+        meta.width = Some(size.width as u32);
+        meta.height = Some(size.height as u32);
     }
 
     if let Ok(file) = File::open(path) {
@@ -33,43 +34,40 @@ pub fn read_exif_date_and_dims(path: &Path) -> MediaMetadata {
                 exif::Tag::DateTimeDigitized,
                 exif::Tag::DateTime,
             ] {
-                if let Some(field) = exif.get_field(tag, exif::In::PRIMARY) {
-                    if let Some(ts) = parse_exif_datetime(&field.display_value().to_string()) {
-                        meta.exif_date = Some(ts);
-                        break;
-                    }
+                if let Some(field) = exif.get_field(tag, exif::In::PRIMARY)
+                    && let Some(ts) = parse_exif_datetime(&field.display_value().to_string())
+                {
+                    meta.exif_date = Some(ts);
+                    break;
                 }
             }
 
-            if meta.width.is_none() || meta.height.is_none() {
-                if let (Some(w), Some(h)) = (
+            if (meta.width.is_none() || meta.height.is_none())
+                && let (Some(w), Some(h)) = (
                     exif.get_field(exif::Tag::PixelXDimension, exif::In::PRIMARY)
                         .and_then(|f| f.value.get_uint(0)),
                     exif.get_field(exif::Tag::PixelYDimension, exif::In::PRIMARY)
                         .and_then(|f| f.value.get_uint(0)),
-                ) {
-                    if w > 0 && h > 0 {
-                        meta.width = Some(w);
-                        meta.height = Some(h);
-                    }
-                }
+                )
+                && w > 0
+                && h > 0
+            {
+                meta.width = Some(w);
+                meta.height = Some(h);
             }
 
             // Swap dimensions for EXIF orientations 5..=8 (90/270 deg rotations).
             if let Some(orient) = exif
                 .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
                 .and_then(|f| f.value.get_uint(0))
+                && matches!(orient, 5..=8)
+                && let (Some(w), Some(h)) = (meta.width, meta.height)
             {
-                if matches!(orient, 5..=8)
-                    && let (Some(w), Some(h)) = (meta.width, meta.height)
-                {
-                    meta.width = Some(h);
-                    meta.height = Some(w);
-                }
+                meta.width = Some(h);
+                meta.height = Some(w);
             }
         }
     }
 
     meta
 }
-

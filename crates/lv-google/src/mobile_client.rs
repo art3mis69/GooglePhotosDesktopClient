@@ -22,15 +22,13 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const PHOTOS_USER_AGENT: &str =
-    "com.google.android.apps.photos/49029607 (Linux; U; Android 9; en_US; Pixel XL; Build/PQ2A.190205.001; Cronet/127.0.6510.5) (gzip)";
+const PHOTOS_USER_AGENT: &str = "com.google.android.apps.photos/49029607 (Linux; U; Android 9; en_US; Pixel XL; Build/PQ2A.190205.001; Cronet/127.0.6510.5) (gzip)";
 const AUTH_USER_AGENT: &str = "GoogleAuth/1.4 (Pixel XL PQ2A.190205.001); gzip";
 // Shared app signatures used in auth requests (same values as gpmc/gotohp)
 const APP_PKG: &str = "com.google.android.apps.photos";
 const APP_SIG: &str = "38918a453d07199354f8b19af05ec6562ced5788";
 const PHOTOS_SIG: &str = "24bb24c05e47e0aefa68a58a766179d9b613a600";
-const PHOTOS_SERVICE: &str =
-    "oauth2:openid https://www.googleapis.com/auth/mobileapps.native https://www.googleapis.com/auth/photos.native";
+const PHOTOS_SERVICE: &str = "oauth2:openid https://www.googleapis.com/auth/mobileapps.native https://www.googleapis.com/auth/photos.native";
 const PHOTOS_SCOPE: &str = PHOTOS_SERVICE;
 const CLIENT_VERSION_CODE: u64 = 49029607;
 const ANDROID_API_VERSION: u64 = 28;
@@ -98,14 +96,11 @@ fn post_library_page_request(client: &Client, bearer: &str, body: Vec<u8>) -> Re
         .context("reading library page response bytes")
 }
 
-fn read_response_limited(
-    resp: reqwest::blocking::Response,
-    max_bytes: u64,
-) -> Result<Vec<u8>> {
-    if let Some(len) = resp.content_length() {
-        if len > max_bytes {
-            bail!("response is too large ({len} bytes)");
-        }
+fn read_response_limited(resp: reqwest::blocking::Response, max_bytes: u64) -> Result<Vec<u8>> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes
+    {
+        bail!("response is too large ({len} bytes)");
     }
     let mut bytes = Vec::new();
     resp.take(max_bytes.saturating_add(1))
@@ -144,7 +139,11 @@ fn safe_auth_error_summary(fields: &HashMap<String, String>, body_len: usize) ->
         let keys: Vec<&str> = fields.keys().map(String::as_str).collect();
         format!(
             "Response fields: {} (values hidden)",
-            if keys.is_empty() { "none".to_string() } else { keys.join(", ") }
+            if keys.is_empty() {
+                "none".to_string()
+            } else {
+                keys.join(", ")
+            }
         )
     } else {
         format!("Response: {}", details.join(", "))
@@ -168,7 +167,10 @@ fn exchange_for_bearer(client: &Client, form: &[(&str, &str)]) -> Result<(String
         .form(form)
         .send()
         .map_err(|e| {
-            lv_log::error("api", &format!("auth POST to android.googleapis.com failed: {e}"));
+            lv_log::error(
+                "api",
+                &format!("auth POST to android.googleapis.com failed: {e}"),
+            );
             e
         })
         .context("auth POST to android.googleapis.com failed")?;
@@ -191,7 +193,7 @@ fn exchange_for_bearer(client: &Client, form: &[(&str, &str)]) -> Result<(String
     let token = fields
         .get("Auth")
         .filter(|s| !s.is_empty())
-        .map(|s| s.clone())
+        .cloned()
         .with_context(|| {
             // Surface Google's actual error (e.g. Error=BadAuthentication) instead of a generic message.
             // Never echo token-like values (SID/LSID/Auth/Token) into logs.
@@ -203,7 +205,10 @@ fn exchange_for_bearer(client: &Client, form: &[(&str, &str)]) -> Result<(String
             )
         })?;
 
-    let expiry: u64 = fields.get("Expiry").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let expiry: u64 = fields
+        .get("Expiry")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     Ok((token, expiry))
 }
 
@@ -260,7 +265,7 @@ const PREPARE_DOWNLOAD_URL: &str = "https://photosdata-pa.googleapis.com/$rpc/so
 fn build_prepare_download_proto(media_key: &str) -> Vec<u8> {
     fn varint_field(fno: u32, v: u64) -> Vec<u8> {
         let mut out = Vec::new();
-        encode_varint(((fno as u64) << 3) | 0, &mut out);
+        encode_varint((fno as u64) << 3, &mut out);
         encode_varint(v, &mut out);
         out
     }
@@ -335,7 +340,10 @@ fn fetch_prepared_download_url(client: &Client, bearer: &str, media_key: &str) -
         .context("prepare-download POST failed")?;
     let status = resp.status();
     if !status.is_success() {
-        lv_log::warn("api", &format!("prepare-download endpoint returned HTTP {status}"));
+        lv_log::warn(
+            "api",
+            &format!("prepare-download endpoint returned HTTP {status}"),
+        );
         bail!("prepare-download endpoint returned HTTP {status}");
     }
     let bytes = resp.bytes().context("reading prepare-download response")?;
@@ -354,7 +362,10 @@ fn resolve_mobile_download_url(
     match fetch_prepared_download_url(prepare_client, bearer, media_key) {
         Ok(u) => Ok(u),
         Err(e) if !fallback_url.is_empty() => {
-            lv_log::warn("api", &format!("prepare-download failed; using fallback URL: {e}"));
+            lv_log::warn(
+                "api",
+                &format!("prepare-download failed; using fallback URL: {e}"),
+            );
             Ok(crate::validate_google_url(fallback_url)
                 .context("fallback download URL is not a trusted Google HTTPS URL")?
                 .to_string())
@@ -407,19 +418,14 @@ fn mobile_download_agent() -> ureq::Agent {
 }
 
 /// Download the full original bytes of a mobile item into memory.
-fn fetch_mobile_item_bytes(
-    client: &Client,
-    bearer: &str,
-    item: &GpItem,
-) -> Result<Vec<u8>> {
+fn fetch_mobile_item_bytes(client: &Client, bearer: &str, item: &GpItem) -> Result<Vec<u8>> {
     let fallback = if item.is_video {
         item.download_video_url()
     } else {
         item.download_image_url()
     };
     let resp = download_mobile_item(client, client, bearer, &item.media_key, &fallback)?;
-    read_response_limited(resp, 512 * 1024 * 1024)
-        .context("reading downloaded item bytes")
+    read_response_limited(resp, 512 * 1024 * 1024).context("reading downloaded item bytes")
 }
 
 /// Stream the full original bytes of a mobile item to `dest`.
@@ -489,9 +495,7 @@ fn stream_mobile_item_to_file_progress(
             progress(downloaded, total);
         }
         if total > 0 && downloaded != total {
-            bail!(
-                "download ended early ({downloaded} of {total} bytes)"
-            );
+            bail!("download ended early ({downloaded} of {total} bytes)");
         }
         file.flush()
             .with_context(|| format!("failed to flush {}", dest.display()))?;
@@ -512,7 +516,7 @@ fn stream_mobile_item_to_file_progress(
 
 fn pb_varint_field(fno: u32, v: u64) -> Vec<u8> {
     let mut out = Vec::new();
-    encode_varint(((fno as u64) << 3) | 0, &mut out);
+    encode_varint((fno as u64) << 3, &mut out);
     encode_varint(v, &mut out);
     out
 }
@@ -712,15 +716,16 @@ fn mobile_trash_op(
         TrashOp::Restore => "restore from trash",
         TrashOp::DeletePermanently => "delete permanently",
     };
-    post_action(client, bearer, TRASH_URL, build_trash_proto(dedup_keys, op), what)
+    post_action(
+        client,
+        bearer,
+        TRASH_URL,
+        build_trash_proto(dedup_keys, op),
+        what,
+    )
 }
 
-fn mobile_set_caption(
-    client: &Client,
-    bearer: &str,
-    dedup_key: &str,
-    caption: &str,
-) -> Result<()> {
+fn mobile_set_caption(client: &Client, bearer: &str, dedup_key: &str, caption: &str) -> Result<()> {
     post_action(
         client,
         bearer,
@@ -747,7 +752,10 @@ fn mobile_dash_manifest(client: &Client, bearer: &str, media_key: &str) -> Resul
         .context("DASH manifest request failed")?;
     let status = resp.status();
     if !status.is_success() {
-        lv_log::warn("api", &format!("DASH manifest request returned HTTP {status}"));
+        lv_log::warn(
+            "api",
+            &format!("DASH manifest request returned HTTP {status}"),
+        );
         bail!("DASH manifest request failed: HTTP {status}");
     }
     let text = resp.text().context("failed to read DASH manifest body")?;
@@ -769,7 +777,10 @@ fn mobile_stream_source(client: &Client, bearer: &str, item: &GpItem) -> Result<
     let url = match fetch_prepared_download_url(client, bearer, &item.media_key) {
         Ok(u) => u,
         Err(e) if !fallback.is_empty() => {
-            lv_log::warn("api", &format!("prepare-download failed; using fallback URL: {e}"));
+            lv_log::warn(
+                "api",
+                &format!("prepare-download failed; using fallback URL: {e}"),
+            );
             crate::validate_google_url(&fallback)
                 .context("fallback download URL is not a trusted Google HTTPS URL")?
                 .to_string()
@@ -886,14 +897,20 @@ pub fn add_google_account_from_oauth_token(oauth_token: &str) -> Result<(String,
         .form(&form)
         .send()
         .map_err(|e| {
-            lv_log::error("api", &format!("contacting Google authentication failed: {e}"));
+            lv_log::error(
+                "api",
+                &format!("contacting Google authentication failed: {e}"),
+            );
             e
         })
         .context("contacting Google authentication failed")?;
     let status = resp.status();
     let body = resp.text().unwrap_or_default();
     if !status.is_success() {
-        lv_log::warn("api", &format!("Google authentication returned HTTP {status}"));
+        lv_log::warn(
+            "api",
+            &format!("Google authentication returned HTTP {status}"),
+        );
         bail!("Google authentication returned HTTP {status}");
     }
     let fields = parse_auth_response_body(&body);
@@ -1026,13 +1043,25 @@ fn exchange_web_token_for_master(
             .collect();
         let safe_errors: Vec<String> = ["Error", "ErrorSub", "Info", "Status"]
             .iter()
-            .filter_map(|k| fields.get(*k).map(|v| format!("{k}={}", v.chars().take(80).collect::<String>())))
+            .filter_map(|k| {
+                fields
+                    .get(*k)
+                    .map(|v| format!("{k}={}", v.chars().take(80).collect::<String>()))
+            })
             .collect();
         last_err = Some(anyhow::anyhow!(
             "{url} response missing 'Token' field (fields: {}; {}). \
              The web token may be expired or already used.",
-            if keys.is_empty() { "none".to_string() } else { keys.join(", ") },
-            if safe_errors.is_empty() { "no error detail".to_string() } else { safe_errors.join(", ") }
+            if keys.is_empty() {
+                "none".to_string()
+            } else {
+                keys.join(", ")
+            },
+            if safe_errors.is_empty() {
+                "no error detail".to_string()
+            } else {
+                safe_errors.join(", ")
+            }
         ));
     }
     let err = last_err.unwrap_or_else(|| anyhow::anyhow!("web token exchange failed"));
@@ -1236,7 +1265,12 @@ impl GphotosClient for OauthTokenClient {
 
     fn delete_permanently(&mut self, dedup_keys: &[String]) -> Result<()> {
         let bearer = self.bearer_token()?.to_string();
-        mobile_trash_op(&self.client, &bearer, dedup_keys, TrashOp::DeletePermanently)
+        mobile_trash_op(
+            &self.client,
+            &bearer,
+            dedup_keys,
+            TrashOp::DeletePermanently,
+        )
     }
 
     fn set_caption(&mut self, dedup_key: &str, caption: &str) -> Result<()> {
@@ -1262,9 +1296,18 @@ impl MobileClient {
             .context("failed to parse auth_data â€” expected key=value pairs separated by '&'")?;
 
         let required = [
-            "androidId", "Token", "Email", "app", "client_sig",
-            "callerPkg", "callerSig", "device_country", "lang",
-            "oauth2_foreground", "sdk_version", "service",
+            "androidId",
+            "Token",
+            "Email",
+            "app",
+            "client_sig",
+            "callerPkg",
+            "callerSig",
+            "device_country",
+            "lang",
+            "oauth2_foreground",
+            "sdk_version",
+            "service",
             "google_play_services_version",
         ];
         for key in required {
@@ -1293,19 +1336,22 @@ impl MobileClient {
         if !self.token_cache.is_valid() {
             let ad = &self.auth_data;
             let form = [
-                ("androidId",                    ad["androidId"].as_str()),
-                ("app",                          APP_PKG),
-                ("client_sig",                   ad["client_sig"].as_str()),
-                ("callerPkg",                    APP_PKG),
-                ("callerSig",                    ad["callerSig"].as_str()),
-                ("device_country",               ad["device_country"].as_str()),
-                ("Email",                        ad["Email"].as_str()),
-                ("google_play_services_version", ad["google_play_services_version"].as_str()),
-                ("lang",                         ad["lang"].as_str()),
-                ("oauth2_foreground",            ad["oauth2_foreground"].as_str()),
-                ("sdk_version",                  ad["sdk_version"].as_str()),
-                ("service",                      ad["service"].as_str()),
-                ("Token",                        ad["Token"].as_str()),
+                ("androidId", ad["androidId"].as_str()),
+                ("app", APP_PKG),
+                ("client_sig", ad["client_sig"].as_str()),
+                ("callerPkg", APP_PKG),
+                ("callerSig", ad["callerSig"].as_str()),
+                ("device_country", ad["device_country"].as_str()),
+                ("Email", ad["Email"].as_str()),
+                (
+                    "google_play_services_version",
+                    ad["google_play_services_version"].as_str(),
+                ),
+                ("lang", ad["lang"].as_str()),
+                ("oauth2_foreground", ad["oauth2_foreground"].as_str()),
+                ("sdk_version", ad["sdk_version"].as_str()),
+                ("service", ad["service"].as_str()),
+                ("Token", ad["Token"].as_str()),
             ];
             let (tok, exp) = exchange_for_bearer(&self.client, &form)?;
             self.token_cache.token = tok;
@@ -1343,8 +1389,7 @@ impl MobileClient {
         url: &str,
         range: Option<&str>,
     ) -> Result<(u16, String, String, String)> {
-        let url = crate::validate_google_url(url)
-            .context("refusing untrusted debug probe URL")?;
+        let url = crate::validate_google_url(url).context("refusing untrusted debug probe URL")?;
         let bearer = self.bearer_token()?.to_string();
         let mut req = self
             .client
@@ -1444,7 +1489,12 @@ impl GphotosClient for MobileClient {
 
     fn delete_permanently(&mut self, dedup_keys: &[String]) -> Result<()> {
         let bearer = self.bearer_token()?.to_string();
-        mobile_trash_op(&self.client, &bearer, dedup_keys, TrashOp::DeletePermanently)
+        mobile_trash_op(
+            &self.client,
+            &bearer,
+            dedup_keys,
+            TrashOp::DeletePermanently,
+        )
     }
 
     fn set_caption(&mut self, dedup_key: &str, caption: &str) -> Result<()> {
@@ -1630,7 +1680,8 @@ fn pb_parse(data: &[u8]) -> Option<Vec<(u32, PbNode)>> {
                 }
                 let mut arr = [0u8; 8];
                 arr.copy_from_slice(&data[pos..pos + 8]);
-                let _ = arr; fields.push((fno, PbNode::Fixed64));
+                let _ = arr;
+                fields.push((fno, PbNode::Fixed64));
                 pos += 8;
             }
             5 => {
@@ -1648,7 +1699,7 @@ fn pb_parse(data: &[u8]) -> Option<Vec<(u32, PbNode)>> {
     Some(fields)
 }
 
-fn pb_get<'a>(fields: &'a [(u32, PbNode)], fno: u32) -> Option<&'a PbNode> {
+fn pb_get(fields: &[(u32, PbNode)], fno: u32) -> Option<&PbNode> {
     fields.iter().find(|(f, _)| *f == fno).map(|(_, n)| n)
 }
 
@@ -1699,10 +1750,10 @@ fn parse_library_page_response(data: &[u8]) -> Result<(Vec<GpItem>, Option<Strin
     for (fno, node) in &page {
         match fno {
             1 => {
-                if let Some(s) = pb_str(node) {
-                    if !s.is_empty() {
-                        next_page_token = Some(s.to_string());
-                    }
+                if let Some(s) = pb_str(node)
+                    && !s.is_empty()
+                {
+                    next_page_token = Some(s.to_string());
                 }
             }
             2 => {
@@ -1742,7 +1793,7 @@ fn pb_f32_at(fields: &[(u32, PbNode)], path: &[u32]) -> Option<f32> {
 
 fn base64_urlsafe_nopad(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity((bytes.len() * 4 + 2) / 3);
+    let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
     let mut i = 0;
     while i < bytes.len() {
         let b0 = bytes[i] as u32;
@@ -1795,22 +1846,20 @@ fn parse_item(item: &[(u32, PbNode)]) -> Option<GpItem> {
     let mut dedup_key = String::new();
     if let Some(container) = pb_get(&meta, 21).and_then(pb_msg) {
         for (fno, node) in &container {
-            if *fno == 1 || (10..=19).contains(fno) {
-                if let Some(s) = pb_str(node) {
-                    if !s.is_empty() {
-                        dedup_key = s.to_string();
-                        break;
-                    }
-                }
+            if (*fno == 1 || (10..=19).contains(fno))
+                && let Some(s) = pb_str(node)
+                && !s.is_empty()
+            {
+                dedup_key = s.to_string();
+                break;
             }
         }
     }
-    if dedup_key.is_empty() {
-        if let Some(PbNode::Len(hash)) = pb_at(&meta, &[13, 1]) {
-            if !hash.is_empty() {
-                dedup_key = base64_urlsafe_nopad(&hash);
-            }
-        }
+    if dedup_key.is_empty()
+        && let Some(PbNode::Len(hash)) = pb_at(&meta, &[13, 1])
+        && !hash.is_empty()
+    {
+        dedup_key = base64_urlsafe_nopad(&hash);
     }
     if dedup_key.is_empty() {
         dedup_key = media_key.clone();
@@ -1821,13 +1870,12 @@ fn parse_item(item: &[(u32, PbNode)]) -> Option<GpItem> {
     // for an album/collection association of the same file).
     let mut is_canonical = true;
     for (fno, node) in &meta {
-        if *fno == 5 {
-            if let Some(prop) = pb_msg(node) {
-                if pb_get(&prop, 1).and_then(pb_varint) == Some(27) {
-                    is_canonical = false;
-                    break;
-                }
-            }
+        if *fno == 5
+            && let Some(prop) = pb_msg(node)
+            && pb_get(&prop, 1).and_then(pb_varint) == Some(27)
+        {
+            is_canonical = false;
+            break;
         }
     }
 
@@ -1909,12 +1957,7 @@ fn parse_item(item: &[(u32, PbNode)]) -> Option<GpItem> {
     // kept available for future map/place search).
     let _coords = pb_get(item, 17)
         .and_then(pb_msg)
-        .and_then(|loc| {
-            Some((
-                pb_f32_at(&loc, &[1, 1])?,
-                pb_f32_at(&loc, &[1, 2])?,
-            ))
-        });
+        .and_then(|loc| Some((pb_f32_at(&loc, &[1, 1])?, pb_f32_at(&loc, &[1, 2])?)));
 
     Some(GpItem {
         media_key,
@@ -2029,13 +2072,19 @@ fn read_varint(data: &[u8], pos: usize) -> Option<(u64, usize)> {
     let mut shift = 0u32;
     let mut i = pos;
     loop {
-        if i >= data.len() { return None; }
+        if i >= data.len() {
+            return None;
+        }
         let b = data[i] as u64;
         value |= (b & 0x7F) << shift;
         i += 1;
-        if b & 0x80 == 0 { return Some((value, i - pos)); }
+        if b & 0x80 == 0 {
+            return Some((value, i - pos));
+        }
         shift += 7;
-        if shift >= 64 { return None; }
+        if shift >= 64 {
+            return None;
+        }
     }
 }
 
@@ -2054,12 +2103,13 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                out.push((h << 4) | l);
-                i += 3;
-                continue;
-            }
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((h << 4) | l);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;
@@ -2071,14 +2121,18 @@ fn parse_auth_data(s: &str) -> Result<HashMap<String, String>> {
     let mut map = HashMap::new();
     for pair in s.trim().split('&') {
         let pair = pair.trim();
-        if pair.is_empty() { continue; }
+        if pair.is_empty() {
+            continue;
+        }
         if let Some((k, v)) = pair.split_once('=') {
             map.insert(k.to_string(), percent_decode(v));
         } else {
             map.insert(pair.to_string(), String::new());
         }
     }
-    if map.is_empty() { bail!("auth_data string contains no key=value pairs"); }
+    if map.is_empty() {
+        bail!("auth_data string contains no key=value pairs");
+    }
     Ok(map)
 }
 
@@ -2140,7 +2194,7 @@ mod tests {
 
     fn pb_varint_field(fno: u32, v: u64) -> Vec<u8> {
         let mut out = Vec::new();
-        encode_varint(((fno as u64) << 3) | 0, &mut out);
+        encode_varint((fno as u64) << 3, &mut out);
         encode_varint(v, &mut out);
         out
     }
@@ -2159,17 +2213,33 @@ mod tests {
     }
 
     fn photo_item(key: &str, filename: &str, ts_ms: u64, url: &str) -> Vec<u8> {
-        let meta = [pb_bytes_field(4, filename.as_bytes()), pb_varint_field(7, ts_ms)];
+        let meta = [
+            pb_bytes_field(4, filename.as_bytes()),
+            pb_varint_field(7, ts_ms),
+        ];
         let urls = [pb_bytes_field(5, url.as_bytes())];
         let media = [pb_varint_field(1, 1), pb_msg_field(2, &urls)];
-        [pb_bytes_field(1, key.as_bytes()), pb_msg_field(2, &meta), pb_msg_field(5, &media)].concat()
+        [
+            pb_bytes_field(1, key.as_bytes()),
+            pb_msg_field(2, &meta),
+            pb_msg_field(5, &media),
+        ]
+        .concat()
     }
 
     fn video_item(key: &str, filename: &str, ts_ms: u64, direct_url: &str) -> Vec<u8> {
-        let meta = [pb_bytes_field(4, filename.as_bytes()), pb_varint_field(7, ts_ms)];
+        let meta = [
+            pb_bytes_field(4, filename.as_bytes()),
+            pb_varint_field(7, ts_ms),
+        ];
         let urls = [pb_bytes_field(5, direct_url.as_bytes())];
         let media = [pb_varint_field(1, 2), pb_msg_field(3, &urls)];
-        [pb_bytes_field(1, key.as_bytes()), pb_msg_field(2, &meta), pb_msg_field(5, &media)].concat()
+        [
+            pb_bytes_field(1, key.as_bytes()),
+            pb_msg_field(2, &meta),
+            pb_msg_field(5, &media),
+        ]
+        .concat()
     }
 
     #[test]
@@ -2211,7 +2281,10 @@ mod tests {
             p.thumbnail_url(),
             "https://ap2.googleusercontent.com/gpa/AF1QipPhotoKey0001=k-sg-w384-h384-rj-no"
         );
-        assert_eq!(p.download_image_url(), "https://lh3.googleusercontent.com/p/ABC=d");
+        assert_eq!(
+            p.download_image_url(),
+            "https://lh3.googleusercontent.com/p/ABC=d"
+        );
 
         let v = &items[1];
         assert_eq!(v.media_key, "AF1QipVideoKey0002");
@@ -2236,7 +2309,12 @@ mod tests {
 
     #[test]
     fn parse_library_page_response_without_next_token() {
-        let photo = photo_item("AF1QipOnly", "a.jpg", 1_000_000, "https://lh3.googleusercontent.com/p/X");
+        let photo = photo_item(
+            "AF1QipOnly",
+            "a.jpg",
+            1_000_000,
+            "https://lh3.googleusercontent.com/p/X",
+        );
         let page = [pb_bytes_field(2, &photo)];
         let response = pb_msg_field(1, &page);
         let (items, next) = parse_library_page_response(&response).unwrap();
@@ -2293,9 +2371,18 @@ mod tests {
 
     #[test]
     fn strip_size_suffix_cases() {
-        assert_eq!(strip_size_suffix("https://lh3.googleusercontent.com/p/ABC=w256-h256"), "https://lh3.googleusercontent.com/p/ABC");
-        assert_eq!(strip_size_suffix("https://lh3.googleusercontent.com/p/ABC=s0"), "https://lh3.googleusercontent.com/p/ABC");
-        assert_eq!(strip_size_suffix("https://lh3.googleusercontent.com/p/ABC"), "https://lh3.googleusercontent.com/p/ABC");
+        assert_eq!(
+            strip_size_suffix("https://lh3.googleusercontent.com/p/ABC=w256-h256"),
+            "https://lh3.googleusercontent.com/p/ABC"
+        );
+        assert_eq!(
+            strip_size_suffix("https://lh3.googleusercontent.com/p/ABC=s0"),
+            "https://lh3.googleusercontent.com/p/ABC"
+        );
+        assert_eq!(
+            strip_size_suffix("https://lh3.googleusercontent.com/p/ABC"),
+            "https://lh3.googleusercontent.com/p/ABC"
+        );
     }
 
     #[test]
@@ -2395,7 +2482,13 @@ mod tests {
                 5,
                 &[
                     pb_varint_field(1, 1),
-                    pb_msg_field(2, &[pb_bytes_field(5, b"https://lh3.googleusercontent.com/edited")]),
+                    pb_msg_field(
+                        2,
+                        &[pb_bytes_field(
+                            5,
+                            b"https://lh3.googleusercontent.com/edited",
+                        )],
+                    ),
                 ],
             )],
         );
@@ -2411,7 +2504,13 @@ mod tests {
                 5,
                 &[
                     pb_varint_field(1, 2),
-                    pb_msg_field(3, &[pb_bytes_field(5, b"https://video-downloads.googleusercontent.com/v.mp4")]),
+                    pb_msg_field(
+                        3,
+                        &[pb_bytes_field(
+                            5,
+                            b"https://video-downloads.googleusercontent.com/v.mp4",
+                        )],
+                    ),
                 ],
             )],
         );
@@ -2487,10 +2586,7 @@ mod tests {
         assert!(pb_at(&fields, &[8, 4, 3, 1]).is_some());
         assert!(pb_at(&fields, &[8, 4, 5, 1]).is_some());
         assert_eq!(pb_u64_at(&fields, &[9, 1]), Some(5));
-        assert_eq!(
-            pb_u64_at(&fields, &[9, 2, 1]),
-            Some(CLIENT_VERSION_CODE)
-        );
+        assert_eq!(pb_u64_at(&fields, &[9, 2, 1]), Some(CLIENT_VERSION_CODE));
         let api_ver = pb_at(&fields, &[9, 2, 2]).and_then(|n| pb_str(&n).map(str::to_string));
         assert_eq!(api_ver.as_deref(), Some("28"));
 
@@ -2515,11 +2611,15 @@ mod tests {
         let body = build_set_caption_proto("dedup-c", "Hello world");
         let fields = pb_parse(&body).unwrap();
         assert_eq!(
-            pb_at(&fields, &[2]).and_then(|n| pb_str(&n).map(str::to_string)).as_deref(),
+            pb_at(&fields, &[2])
+                .and_then(|n| pb_str(&n).map(str::to_string))
+                .as_deref(),
             Some("Hello world")
         );
         assert_eq!(
-            pb_at(&fields, &[3]).and_then(|n| pb_str(&n).map(str::to_string)).as_deref(),
+            pb_at(&fields, &[3])
+                .and_then(|n| pb_str(&n).map(str::to_string))
+                .as_deref(),
             Some("dedup-c")
         );
     }
@@ -2544,13 +2644,22 @@ mod tests {
             pb_msg_field(
                 2,
                 &[
-                    pb_msg_field(1, &[pb_msg_field(9, &[pb_varint_field(1, 4032), pb_varint_field(2, 3024)])]),
+                    pb_msg_field(
+                        1,
+                        &[pb_msg_field(
+                            9,
+                            &[pb_varint_field(1, 4032), pb_varint_field(2, 3024)],
+                        )],
+                    ),
                     pb_bytes_field(6, b"https://lh3.googleusercontent.com/abc=w4032-h3024"),
                 ],
             ),
         ]
         .concat();
-        let location = pb_msg_field(5, &[pb_msg_field(2, &[pb_bytes_field(1, b"Paris, France")])]);
+        let location = pb_msg_field(
+            5,
+            &[pb_msg_field(2, &[pb_bytes_field(1, b"Paris, France")])],
+        );
         let item = [
             pb_bytes_field(1, b"AF1QipTestKey"),
             pb_bytes_field(2, &meta),

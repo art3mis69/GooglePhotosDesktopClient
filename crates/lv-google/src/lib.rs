@@ -13,8 +13,8 @@ pub use mobile_client::{OauthTokenClient, add_google_account_from_oauth_token};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::hash::{Hash, Hasher};
 use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 /// Generate a random hex token for authenticating localhost-only helper URLs
 /// (the stream proxy and growing-file server). 16 bytes = 32 hex chars.
@@ -40,16 +40,18 @@ pub fn validate_google_url(raw: &str) -> Result<url::Url> {
     if parsed.scheme() != "https" {
         bail!("refusing non-HTTPS URL");
     }
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.port().is_some()
-    {
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.port().is_some() {
         bail!("refusing URL with unexpected authority");
     }
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    let allowed = ["google.com", "googleusercontent.com", "googlevideo.com", "gstatic.com"]
-        .iter()
-        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")));
+    let allowed = [
+        "google.com",
+        "googleusercontent.com",
+        "googlevideo.com",
+        "gstatic.com",
+    ]
+    .iter()
+    .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")));
     if !allowed {
         bail!("refusing untrusted URL host");
     }
@@ -85,10 +87,10 @@ pub(crate) fn is_loopback_host(value: &str, port: u16) -> bool {
         Some((h, p)) => (h, Some(p)),
         None => (value, None),
     };
-    if let Some(p) = host_port {
-        if p != port.to_string() {
-            return false;
-        }
+    if let Some(p) = host_port
+        && p != port.to_string()
+    {
+        return false;
     }
     host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
 }
@@ -345,7 +347,10 @@ pub trait GphotosClient: Send {
         } else {
             item.download_image_url()
         };
-        Ok(HttpSource { url, headers: Vec::new() })
+        Ok(HttpSource {
+            url,
+            headers: Vec::new(),
+        })
     }
 
     /// Fetch the DASH streaming manifest for a video (`=mm,dash-vm`).

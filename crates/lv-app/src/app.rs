@@ -1,4 +1,4 @@
-use crate::theme::{canvas_bg, pal, paint, palette_for, ThemeFamily, ThemeMode};
+use crate::theme::{ThemeFamily, ThemeMode, canvas_bg, paint, pal, palette_for};
 use crate::video_client::{VideoMessage, VideoSession};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -15,7 +15,7 @@ use lv_core::{
 use lv_google::stream_proxy::{
     DashVideoVariant, StreamProxy, auto_pick_height, dash_video_variants, measure_network_mbps,
 };
-use lv_google::{GphotosClient, GpAlbum, GpItem, GrowingFileServer};
+use lv_google::{GpAlbum, GpItem, GphotosClient, GrowingFileServer};
 use lv_platform::ipc::VideoCommand;
 use lv_platform::{
     extract_thumbnail, open_in_default_app, pick_folder, pick_subtitle_file, process_alive,
@@ -129,7 +129,7 @@ impl WallItem {
 
     pub fn size_bytes(&self) -> u64 {
         match self {
-            WallItem::Local(m) => m.size as u64,
+            WallItem::Local(m) => m.size,
             WallItem::Cloud { item, .. } => item.size_bytes,
         }
     }
@@ -176,7 +176,8 @@ impl WallItem {
     pub fn is_shared_with_me(&self) -> bool {
         match self {
             WallItem::Cloud { item, .. } => {
-                item.origin.eq_ignore_ascii_case("shared") || item.origin.eq_ignore_ascii_case("partner")
+                item.origin.eq_ignore_ascii_case("shared")
+                    || item.origin.eq_ignore_ascii_case("partner")
             }
             _ => false,
         }
@@ -202,15 +203,15 @@ impl WallItem {
         if self.name().to_lowercase().contains(q) {
             return true;
         }
-        if let Some(c) = self.caption() {
-            if c.to_lowercase().contains(q) {
-                return true;
-            }
+        if let Some(c) = self.caption()
+            && c.to_lowercase().contains(q)
+        {
+            return true;
         }
-        if let Some(l) = self.location_name() {
-            if l.to_lowercase().contains(q) {
-                return true;
-            }
+        if let Some(l) = self.location_name()
+            && l.to_lowercase().contains(q)
+        {
+            return true;
         }
         false
     }
@@ -241,9 +242,7 @@ fn cloud_item_key(account: &str, dedup_key: &str) -> String {
 fn wall_item_key(w: &WallItem) -> String {
     match w {
         WallItem::Local(m) => local_item_key(&m.path),
-        WallItem::Cloud { account, item } => {
-            cloud_item_key(account, item.effective_dedup_key())
-        }
+        WallItem::Cloud { account, item } => cloud_item_key(account, item.effective_dedup_key()),
     }
 }
 
@@ -274,42 +273,289 @@ fn parse_tags_input(text: &str) -> Vec<String> {
 
 fn normalize_category(text: &str) -> Option<String> {
     let cat: String = text.trim().chars().take(32).collect();
-    if cat.is_empty() {
-        None
-    } else {
-        Some(cat)
-    }
+    if cat.is_empty() { None } else { Some(cat) }
 }
 
 /// Generic words / file noise ignored when picking recurring filename words as
 /// automatic tags (so auto tags favour names, studios and series tokens).
 const AUTO_TAG_STOPWORDS: &[&str] = &[
-    "the", "and", "for", "with", "from", "her", "his", "she", "him", "you", "your", "our", "their",
-    "they", "this", "that", "these", "those", "are", "was", "were", "has", "have", "had", "not",
-    "but", "out", "off", "into", "onto", "over", "under", "about", "after", "before", "when",
-    "while", "who", "what", "where", "why", "how", "all", "any", "can", "will", "just", "get",
-    "got", "gets", "getting", "one", "two", "new", "old", "best", "hard", "soft", "big", "small",
-    "little", "hot", "more", "most", "very", "too", "also", "then", "than", "them", "its", "is",
-    "be", "been", "being", "do", "does", "did", "done", "go", "goes", "going", "went", "come",
-    "comes", "coming", "came", "take", "takes", "taking", "took", "make", "makes", "making",
-    "made", "give", "gives", "giving", "gave", "let", "lets", "look", "looks", "looking", "see",
-    "sees", "seeing", "saw", "know", "knows", "knowing", "knew", "want", "wants", "wanting",
-    "wanted", "need", "needs", "needing", "needed", "like", "likes", "liking", "liked", "time",
-    "times", "day", "days", "way", "ways", "thing", "things", "man", "men", "woman", "women",
-    "girl", "girls", "guy", "guys", "boy", "boys", "friend", "friends", "wife", "husband", "mom",
-    "dad", "mommy", "daddy", "step", "stepmom", "stepsis", "stepsister", "stepbrother", "stepdad",
-    "sister", "brother", "milf", "teen", "teens", "babes", "babe", "blonde", "brunette", "latina",
-    "asian", "ebony", "black", "white", "red", "pink", "beautiful", "pretty", "cute", "perfect",
-    "young", "petite", "busty", "huge", "tiny", "tight", "wet", "naked", "nude", "porn", "sex",
-    "sexy", "fuck", "fucks", "fucked", "fucking", "cock", "cocks", "dick", "dicks", "pussy", "ass",
-    "tits", "boobs", "cum", "creampie", "threesome", "hardcore", "amateur", "homemade", "scene",
-    "clip", "clips", "movie", "movies", "film", "films", "video", "videos", "official", "watch",
-    "full", "part", "episode", "series", "collection", "compilation", "site", "com", "net", "org",
-    "www", "http", "https", "mkv", "mp4", "m4v", "avi", "mov", "wmv", "webm", "ts", "m2ts", "jpg",
-    "jpeg", "png", "gif", "bmp", "heic", "hd", "fhd", "uhd", "sd", "4k", "8k", "2k", "1080p",
-    "720p", "480p", "360p", "2160p", "1440p", "s169bbs", "s169", "169bbs", "xxx", "m3u8", "sis",
-    "love", "face", "bed", "nails", "first", "blue", "max", "girlfriend", "boyfriend", "roommate",
-    "stepdaughter", "neighbor", "catches",
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "her",
+    "his",
+    "she",
+    "him",
+    "you",
+    "your",
+    "our",
+    "their",
+    "they",
+    "this",
+    "that",
+    "these",
+    "those",
+    "are",
+    "was",
+    "were",
+    "has",
+    "have",
+    "had",
+    "not",
+    "but",
+    "out",
+    "off",
+    "into",
+    "onto",
+    "over",
+    "under",
+    "about",
+    "after",
+    "before",
+    "when",
+    "while",
+    "who",
+    "what",
+    "where",
+    "why",
+    "how",
+    "all",
+    "any",
+    "can",
+    "will",
+    "just",
+    "get",
+    "got",
+    "gets",
+    "getting",
+    "one",
+    "two",
+    "new",
+    "old",
+    "best",
+    "hard",
+    "soft",
+    "big",
+    "small",
+    "little",
+    "hot",
+    "more",
+    "most",
+    "very",
+    "too",
+    "also",
+    "then",
+    "than",
+    "them",
+    "its",
+    "is",
+    "be",
+    "been",
+    "being",
+    "do",
+    "does",
+    "did",
+    "done",
+    "go",
+    "goes",
+    "going",
+    "went",
+    "come",
+    "comes",
+    "coming",
+    "came",
+    "take",
+    "takes",
+    "taking",
+    "took",
+    "make",
+    "makes",
+    "making",
+    "made",
+    "give",
+    "gives",
+    "giving",
+    "gave",
+    "let",
+    "lets",
+    "look",
+    "looks",
+    "looking",
+    "see",
+    "sees",
+    "seeing",
+    "saw",
+    "know",
+    "knows",
+    "knowing",
+    "knew",
+    "want",
+    "wants",
+    "wanting",
+    "wanted",
+    "need",
+    "needs",
+    "needing",
+    "needed",
+    "like",
+    "likes",
+    "liking",
+    "liked",
+    "time",
+    "times",
+    "day",
+    "days",
+    "way",
+    "ways",
+    "thing",
+    "things",
+    "man",
+    "men",
+    "woman",
+    "women",
+    "girl",
+    "girls",
+    "guy",
+    "guys",
+    "boy",
+    "boys",
+    "friend",
+    "friends",
+    "wife",
+    "husband",
+    "mom",
+    "dad",
+    "mommy",
+    "daddy",
+    "step",
+    "stepmom",
+    "stepsis",
+    "stepsister",
+    "stepbrother",
+    "stepdad",
+    "sister",
+    "brother",
+    "milf",
+    "teen",
+    "teens",
+    "babes",
+    "babe",
+    "blonde",
+    "brunette",
+    "latina",
+    "asian",
+    "ebony",
+    "black",
+    "white",
+    "red",
+    "pink",
+    "beautiful",
+    "pretty",
+    "cute",
+    "perfect",
+    "young",
+    "petite",
+    "busty",
+    "huge",
+    "tiny",
+    "tight",
+    "wet",
+    "naked",
+    "nude",
+    "porn",
+    "sex",
+    "sexy",
+    "fuck",
+    "fucks",
+    "fucked",
+    "fucking",
+    "cock",
+    "cocks",
+    "dick",
+    "dicks",
+    "pussy",
+    "ass",
+    "tits",
+    "boobs",
+    "cum",
+    "creampie",
+    "threesome",
+    "hardcore",
+    "amateur",
+    "homemade",
+    "scene",
+    "clip",
+    "clips",
+    "movie",
+    "movies",
+    "film",
+    "films",
+    "video",
+    "videos",
+    "official",
+    "watch",
+    "full",
+    "part",
+    "episode",
+    "series",
+    "collection",
+    "compilation",
+    "site",
+    "com",
+    "net",
+    "org",
+    "www",
+    "http",
+    "https",
+    "mkv",
+    "mp4",
+    "m4v",
+    "avi",
+    "mov",
+    "wmv",
+    "webm",
+    "ts",
+    "m2ts",
+    "jpg",
+    "jpeg",
+    "png",
+    "gif",
+    "bmp",
+    "heic",
+    "hd",
+    "fhd",
+    "uhd",
+    "sd",
+    "4k",
+    "8k",
+    "2k",
+    "1080p",
+    "720p",
+    "480p",
+    "360p",
+    "2160p",
+    "1440p",
+    "s169bbs",
+    "s169",
+    "169bbs",
+    "xxx",
+    "m3u8",
+    "sis",
+    "love",
+    "face",
+    "bed",
+    "nails",
+    "first",
+    "blue",
+    "max",
+    "girlfriend",
+    "boyfriend",
+    "roommate",
+    "stepdaughter",
+    "neighbor",
+    "catches",
 ];
 
 /// Tokenize a filename (extension stripped) into lower-case alphanumeric words
@@ -342,7 +588,7 @@ fn name_tokens(name: &str) -> Vec<String> {
     }
     out.retain(|t| {
         let n = t.chars().count();
-        n >= 3 && n <= 24 && !t.chars().all(|c| c.is_ascii_digit())
+        (3..=24).contains(&n) && !t.chars().all(|c| c.is_ascii_digit())
     });
     out.sort();
     out.dedup();
@@ -393,9 +639,7 @@ fn compute_auto_tags(entries: &[(String, String, u32, u32)]) -> HashMap<String, 
     }
     let mut ranked: Vec<(String, usize)> = counts
         .into_iter()
-        .filter(|(tok, count)| {
-            *count >= min_count && !AUTO_TAG_STOPWORDS.contains(&tok.as_str())
-        })
+        .filter(|(tok, count)| *count >= min_count && !AUTO_TAG_STOPWORDS.contains(&tok.as_str()))
         .collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     ranked.truncate(32);
@@ -434,7 +678,11 @@ fn items_to_media_items(items: &[WallItem], group_by_month: bool) -> Vec<MediaIt
                 id: w.id(),
                 path: PathBuf::new(),
                 folder_root: PathBuf::new(),
-                kind: if w.is_video() { MediaKind::Video } else { MediaKind::Image },
+                kind: if w.is_video() {
+                    MediaKind::Video
+                } else {
+                    MediaKind::Image
+                },
                 size: 0,
                 mtime: date,
                 display_date: date,
@@ -458,7 +706,7 @@ fn bgra_to_render_image(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<Re
 }
 
 fn rgba_to_bgra(mut bytes: Vec<u8>) -> Vec<u8> {
-    for px in bytes.chunks_exact_mut(4) {
+    for px in bytes.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     bytes
@@ -592,10 +840,10 @@ fn fetch_url_bytes(url: &str) -> anyhow::Result<Vec<u8>> {
     const MAX_BYTES: u64 = 32 * 1024 * 1024;
     let agent = build_ureq_agent(15, 30);
     let resp = agent.get(url).call()?;
-    if let Some(len) = response_content_length(&resp) {
-        if len > MAX_BYTES {
-            anyhow::bail!("response is too large");
-        }
+    if let Some(len) = response_content_length(&resp)
+        && len > MAX_BYTES
+    {
+        anyhow::bail!("response is too large");
     }
     let mut bytes = Vec::new();
     resp.into_body()
@@ -647,10 +895,10 @@ fn fetch_background_image_bytes(source: &str) -> anyhow::Result<Vec<u8>> {
         .get(&url)
         .call()
         .map_err(|e| anyhow::anyhow!("background download failed: {e}"))?;
-    if let Some(len) = response_content_length(&resp) {
-        if len > MAX_BYTES {
-            return Err(anyhow::anyhow!("image is too large (max 16 MB)"));
-        }
+    if let Some(len) = response_content_length(&resp)
+        && len > MAX_BYTES
+    {
+        return Err(anyhow::anyhow!("image is too large (max 16 MB)"));
     }
     let mut bytes = Vec::new();
     resp.into_body()
@@ -659,7 +907,9 @@ fn fetch_background_image_bytes(source: &str) -> anyhow::Result<Vec<u8>> {
         .read_to_end(&mut bytes)
         .map_err(|e| anyhow::anyhow!("background download failed: {e}"))?;
     if bytes.is_empty() {
-        return Err(anyhow::anyhow!("background download returned an empty file"));
+        return Err(anyhow::anyhow!(
+            "background download returned an empty file"
+        ));
     }
     if bytes.len() as u64 > MAX_BYTES {
         return Err(anyhow::anyhow!("image is too large (max 16 MB)"));
@@ -866,10 +1116,8 @@ fn temp_owner_pid(name: &str) -> Option<u32> {
         r
     } else if let Some(r) = name.strip_prefix("localview_vlc_") {
         r
-    } else if let Some(r) = name.strip_prefix(".gphotos_download_") {
-        r
     } else {
-        return None;
+        name.strip_prefix(".gphotos_download_")?
     };
     rest.split('_').next()?.parse::<u32>().ok()
 }
@@ -901,10 +1149,10 @@ fn cleanup_stale_temp_files_in(dir: &Path) -> usize {
 fn cleanup_stale_temp_files(extra_dir: Option<&Path>) {
     let default_dir = std::env::temp_dir();
     cleanup_stale_temp_files_in(&default_dir);
-    if let Some(dir) = extra_dir {
-        if dir != default_dir {
-            cleanup_stale_temp_files_in(dir);
-        }
+    if let Some(dir) = extra_dir
+        && dir != default_dir
+    {
+        cleanup_stale_temp_files_in(dir);
     }
 }
 
@@ -979,10 +1227,7 @@ fn inspect_original_container(path: &Path) -> (OriginalContainer, u64) {
                 (size32, 8u64)
             };
             if typ == b"moov" {
-                return (
-                    OriginalContainer::FaststartMp4,
-                    pos.saturating_add(size),
-                );
+                return (OriginalContainer::FaststartMp4, pos.saturating_add(size));
             }
             if typ == b"mdat" {
                 return (OriginalContainer::Mp4Slowstart, 0);
@@ -1039,13 +1284,17 @@ fn decode_subtitle_bytes(bytes: &[u8]) -> String {
         String::from_utf8_lossy(rest).into_owned()
     } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units: Vec<u16> = rest
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16_lossy(&units)
     } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         let units: Vec<u16> = rest
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16_lossy(&units)
@@ -1067,11 +1316,7 @@ fn parse_subtitle_timestamp(s: &str) -> Option<u64> {
             parts[2].trim(),
         )
     } else {
-        (
-            0,
-            parts[0].trim().parse::<u64>().ok()?,
-            parts[1].trim(),
-        )
+        (0, parts[0].trim().parse::<u64>().ok()?, parts[1].trim())
     };
     let (sec_str, frac_str) = sec_part
         .split_once('.')
@@ -1127,7 +1372,7 @@ fn parse_subtitle_str(content: &str) -> Vec<SubtitleCue> {
         let Some(start) = parse_subtitle_timestamp(left) else {
             continue;
         };
-        let end_token = right.trim().split_whitespace().next().unwrap_or("");
+        let end_token = right.split_whitespace().next().unwrap_or("");
         let Some(end) = parse_subtitle_timestamp(end_token) else {
             continue;
         };
@@ -1189,12 +1434,11 @@ fn subtitle_text_at(cues: &[SubtitleCue], pos_ms: u64) -> Option<&str> {
 fn sidecar_subtitles_for(media_path: &Path) -> Option<(PathBuf, Vec<SubtitleCue>)> {
     for ext in ["srt", "vtt"] {
         let candidate = media_path.with_extension(ext);
-        if candidate.is_file() {
-            if let Ok(cues) = parse_subtitle_file(&candidate) {
-                if !cues.is_empty() {
-                    return Some((candidate, cues));
-                }
-            }
+        if candidate.is_file()
+            && let Ok(cues) = parse_subtitle_file(&candidate)
+            && !cues.is_empty()
+        {
+            return Some((candidate, cues));
         }
     }
     None
@@ -1212,8 +1456,17 @@ fn cloud_file_name(gp: &GpItem) -> String {
                 .collect::<String>()
         })
         .filter(|e| !e.is_empty())
-        .unwrap_or_else(|| if gp.is_video { "mp4".into() } else { "jpg".into() });
-    if !name.to_ascii_lowercase().ends_with(&format!(".{}", ext.to_ascii_lowercase())) {
+        .unwrap_or_else(|| {
+            if gp.is_video {
+                "mp4".into()
+            } else {
+                "jpg".into()
+            }
+        });
+    if !name
+        .to_ascii_lowercase()
+        .ends_with(&format!(".{}", ext.to_ascii_lowercase()))
+    {
         name.push('.');
         name.push_str(&ext);
     }
@@ -1221,8 +1474,12 @@ fn cloud_file_name(gp: &GpItem) -> String {
 }
 
 /// One job in a bulk download run.
+#[allow(clippy::large_enum_variant)]
 enum BulkWJob {
-    Local { path: PathBuf, name: String },
+    Local {
+        path: PathBuf,
+        name: String,
+    },
     Cloud {
         item: GpItem,
         client: Option<GpClientHandle>,
@@ -1358,7 +1615,11 @@ fn format_bytes(n: u64) -> String {
 fn format_date(ts: i64) -> String {
     use chrono::{DateTime, Local};
     DateTime::from_timestamp(ts, 0)
-        .map(|dt| dt.with_timezone(&Local).format("%b %d, %Y Â· %H:%M").to_string())
+        .map(|dt| {
+            dt.with_timezone(&Local)
+                .format("%b %d, %Y Â· %H:%M")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -1372,7 +1633,11 @@ fn format_date_short(ts: i64) -> String {
 fn format_date_compact(ts: i64) -> String {
     use chrono::{DateTime, Local};
     DateTime::from_timestamp(ts, 0)
-        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+        .map(|dt| {
+            dt.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -1430,22 +1695,17 @@ fn clean_oauth_token(text: &str) -> String {
 }
 
 /// One row in the Windows-Explorer-style View menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ViewMode {
     ExtraLarge,
     Large,
     Medium,
     Small,
     List,
+    #[default]
     Details,
     Tiles,
     Content,
-}
-
-impl Default for ViewMode {
-    fn default() -> Self {
-        ViewMode::Details
-    }
 }
 
 impl ViewMode {
@@ -1566,7 +1826,12 @@ fn detail_row(label: &str, value: String) -> impl IntoElement + use<> {
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_xs().text_color(paint(pal().muted)).child(label.to_string()))
+        .child(
+            div()
+                .text_xs()
+                .text_color(paint(pal().muted))
+                .child(label.to_string()),
+        )
         .child(div().text_sm().text_color(paint(pal().text)).child(value))
 }
 
@@ -1697,15 +1962,15 @@ impl ViewFilter {
         if self.has_caption && w.caption().is_none() {
             return false;
         }
-        if let Some(want) = &self.tag_filter {
-            if !tags.iter().any(|t| t.eq_ignore_ascii_case(want)) {
-                return false;
-            }
+        if let Some(want) = &self.tag_filter
+            && !tags.iter().any(|t| t.eq_ignore_ascii_case(want))
+        {
+            return false;
         }
-        if let Some(want) = &self.category_filter {
-            if !category.is_some_and(|c| c.eq_ignore_ascii_case(want)) {
-                return false;
-            }
+        if let Some(want) = &self.category_filter
+            && !category.is_some_and(|c| c.eq_ignore_ascii_case(want))
+        {
+            return false;
         }
         if !q.is_empty() {
             let label_hit = tags.iter().any(|t| t.to_lowercase().contains(q))
@@ -2471,12 +2736,12 @@ impl LocalViewApp {
                 cx.notify();
             }
             "v" if ctrl => {
-                if let Some(item) = cx.read_from_clipboard() {
-                    if let Some(text) = item.text() {
-                        for c in text.chars() {
-                            if !c.is_control() && !c.is_whitespace() {
-                                self.background_url_draft.push(c);
-                            }
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    for c in text.chars() {
+                        if !c.is_control() && !c.is_whitespace() {
+                            self.background_url_draft.push(c);
                         }
                     }
                 }
@@ -2485,15 +2750,13 @@ impl LocalViewApp {
             _ => {
                 let ctrl_or_alt =
                     event.keystroke.modifiers.control || event.keystroke.modifiers.alt;
-                if !ctrl_or_alt {
-                    if let Some(ch) = event.keystroke.key_char.as_deref() {
-                        for c in ch.chars() {
-                            if !c.is_control() && !c.is_whitespace() {
-                                self.background_url_draft.push(c);
-                            }
+                if !ctrl_or_alt && let Some(ch) = event.keystroke.key_char.as_deref() {
+                    for c in ch.chars() {
+                        if !c.is_control() && !c.is_whitespace() {
+                            self.background_url_draft.push(c);
                         }
-                        cx.notify();
                     }
+                    cx.notify();
                 }
             }
         }
@@ -2796,8 +3059,8 @@ impl LocalViewApp {
         }
 
         match f.sort {
-            SortMode::Newest => out.sort_by(|a, b| b.display_date().cmp(&a.display_date())),
-            SortMode::Oldest => out.sort_by(|a, b| a.display_date().cmp(&b.display_date())),
+            SortMode::Newest => out.sort_by_key(|a| std::cmp::Reverse(a.display_date())),
+            SortMode::Oldest => out.sort_by_key(|a| a.display_date()),
             SortMode::NameAsc => out.sort_by(|a, b| {
                 a.name()
                     .to_lowercase()
@@ -2810,8 +3073,8 @@ impl LocalViewApp {
                     .cmp(&a.name().to_lowercase())
                     .then_with(|| b.display_date().cmp(&a.display_date()))
             }),
-            SortMode::Largest => out.sort_by(|a, b| b.size_bytes().cmp(&a.size_bytes())),
-            SortMode::Smallest => out.sort_by(|a, b| a.size_bytes().cmp(&b.size_bytes())),
+            SortMode::Largest => out.sort_by_key(|a| std::cmp::Reverse(a.size_bytes())),
+            SortMode::Smallest => out.sort_by_key(|a| a.size_bytes()),
             SortMode::Longest => out.sort_by(|a, b| {
                 b.duration_ms()
                     .cmp(&a.duration_ms())
@@ -2839,16 +3102,17 @@ impl LocalViewApp {
         self.items = Arc::from(out);
         // Keep the open viewer's index in sync when the list order changes
         // (the viewer itself resolves its item by stable id).
-        if let Some(ref mut v) = self.viewer {
-            if let Some(pos) = self.items.iter().position(|w| w.id() == v.item_id) {
-                v.item_index = pos;
-            }
+        if let Some(ref mut v) = self.viewer
+            && let Some(pos) = self.items.iter().position(|w| w.id() == v.item_id)
+        {
+            v.item_index = pos;
         }
         self.recompute_layout(self.last_wall_width);
     }
 
     /// Distinct tags and categories used by items in the current scope, with
     /// counts, for the sidebar facets.
+    #[allow(clippy::type_complexity)]
     fn label_facets(&self) -> (Vec<(String, usize)>, Vec<(String, usize)>) {
         let mut tags: BTreeMap<String, (String, usize)> = BTreeMap::new();
         let mut cats: BTreeMap<String, (String, usize)> = BTreeMap::new();
@@ -2907,10 +3171,7 @@ impl LocalViewApp {
                 entry.1 += 1;
             }
         }
-        (
-            tags.into_values().collect(),
-            cats.into_values().collect(),
-        )
+        (tags.into_values().collect(), cats.into_values().collect())
     }
 
     /// The wall item currently shown in the viewer, resolved by stable id so
@@ -3079,10 +3340,10 @@ impl LocalViewApp {
         self.thumb_order.push_back(item_id);
 
         while self.thumb_order.len() > MAX_CACHED_THUMBS {
-            if let Some(evict_id) = self.thumb_order.pop_front() {
-                if let Some(ThumbState::Ready(old)) = self.thumbs.remove(&evict_id) {
-                    cx.drop_image(old, None);
-                }
+            if let Some(evict_id) = self.thumb_order.pop_front()
+                && let Some(ThumbState::Ready(old)) = self.thumbs.remove(&evict_id)
+            {
+                cx.drop_image(old, None);
             }
         }
     }
@@ -3483,22 +3744,27 @@ impl LocalViewApp {
         if modal.busy {
             return;
         }
-        if let Some(item) = cx.read_from_clipboard() {
-            if let Some(text) = item.text() {
-                let cleaned = clean_oauth_token(&text);
-                if cleaned.is_empty() {
-                    modal.error =
-                        Some("Clipboard is empty â€” copy the oauth_token cookie value first".into());
-                } else {
-                    modal.token = cleaned;
-                    modal.error = None;
-                }
+        if let Some(item) = cx.read_from_clipboard()
+            && let Some(text) = item.text()
+        {
+            let cleaned = clean_oauth_token(&text);
+            if cleaned.is_empty() {
+                modal.error =
+                    Some("Clipboard is empty â€” copy the oauth_token cookie value first".into());
+            } else {
+                modal.token = cleaned;
+                modal.error = None;
             }
         }
         cx.notify();
     }
 
-    fn handle_token_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_token_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.add_account.is_none() {
             return;
         }
@@ -3512,30 +3778,30 @@ impl LocalViewApp {
                 self.submit_add_account(cx);
             }
             "backspace" => {
-                if let Some(modal) = self.add_account.as_mut() {
-                    if !modal.busy && modal.token.pop().is_some() {
-                        modal.error = None;
-                    }
+                if let Some(modal) = self.add_account.as_mut()
+                    && !modal.busy
+                    && modal.token.pop().is_some()
+                {
+                    modal.error = None;
                 }
             }
             "v" if ctrl => {
                 self.paste_token_from_clipboard(cx);
             }
             _ => {
-                let ctrl_or_alt = event.keystroke.modifiers.control || event.keystroke.modifiers.alt;
-                if !ctrl_or_alt {
-                    if let Some(ch) = event.keystroke.key_char.as_deref() {
-                        if let Some(modal) = self.add_account.as_mut() {
-                            if !modal.busy {
-                                for c in ch.chars() {
-                                    if !c.is_control() && !c.is_whitespace() {
-                                        modal.token.push(c);
-                                    }
-                                }
-                                modal.error = None;
-                            }
+                let ctrl_or_alt =
+                    event.keystroke.modifiers.control || event.keystroke.modifiers.alt;
+                if !ctrl_or_alt
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && let Some(modal) = self.add_account.as_mut()
+                    && !modal.busy
+                {
+                    for c in ch.chars() {
+                        if !c.is_control() && !c.is_whitespace() {
+                            modal.token.push(c);
                         }
                     }
+                    modal.error = None;
                 }
             }
         }
@@ -3552,7 +3818,8 @@ impl LocalViewApp {
         }
         let token = modal.token.trim().to_string();
         if token.len() < 16 {
-            modal.error = Some("Paste the oauth_token cookie value from the Google sign-in page".into());
+            modal.error =
+                Some("Paste the oauth_token cookie value from the Google sign-in page".into());
             cx.notify();
             return;
         }
@@ -3566,9 +3833,9 @@ impl LocalViewApp {
 
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    lv_google::add_google_account_from_oauth_token(&token)
-                })
+                .background_spawn(
+                    async move { lv_google::add_google_account_from_oauth_token(&token) },
+                )
                 .await;
 
             let _ = this.update(cx, |app, cx| {
@@ -3865,22 +4132,22 @@ impl LocalViewApp {
                         .await;
 
                     let _ = this.update(cx, |app, cx| {
-                        if let Some(ref mut v) = app.viewer {
-                            if v.item_id == item_id {
-                                let old = v.still_image.take();
-                                match result {
-                                    Ok((w, h, bgra)) => {
-                                        v.still_image = bgra_to_render_image(w, h, bgra);
-                                    }
-                                    Err(err) => {
-                                        v.still_error = Some(err);
-                                    }
+                        if let Some(ref mut v) = app.viewer
+                            && v.item_id == item_id
+                        {
+                            let old = v.still_image.take();
+                            match result {
+                                Ok((w, h, bgra)) => {
+                                    v.still_image = bgra_to_render_image(w, h, bgra);
                                 }
-                                if let Some(prev) = old {
-                                    cx.drop_image(prev, None);
+                                Err(err) => {
+                                    v.still_error = Some(err);
                                 }
-                                cx.notify();
                             }
+                            if let Some(prev) = old {
+                                cx.drop_image(prev, None);
+                            }
+                            cx.notify();
                         }
                     });
                 })
@@ -3895,15 +4162,15 @@ impl LocalViewApp {
                     v.wall_snapshot = Some(snapshot);
                 }
                 // Auto-load sidecar subtitles (<video name>.srt / .vtt).
-                if let Some((sub_path, cues)) = sidecar_subtitles_for(&item.path) {
-                    if let Some(v) = self.viewer.as_mut() {
-                        v.subtitle_name = sub_path
-                            .file_name()
-                            .map(|s| s.to_string_lossy().to_string());
-                        v.subtitle_path = Some(sub_path);
-                        v.subtitle_cues = cues;
-                        v.subtitle_enabled = true;
-                    }
+                if let Some((sub_path, cues)) = sidecar_subtitles_for(&item.path)
+                    && let Some(v) = self.viewer.as_mut()
+                {
+                    v.subtitle_name = sub_path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string());
+                    v.subtitle_path = Some(sub_path);
+                    v.subtitle_cues = cues;
+                    v.subtitle_enabled = true;
                 }
             }
         }
@@ -3917,7 +4184,9 @@ impl LocalViewApp {
         cx: &mut Context<Self>,
     ) {
         let max_w = ((self.last_wall_width + SIDEBAR_WIDTH).round() as u32).clamp(640, 1920);
-        let max_h = ((self.last_viewport_h).round() as u32).clamp(360, 1080).saturating_sub(48);
+        let max_h = ((self.last_viewport_h).round() as u32)
+            .clamp(360, 1080)
+            .saturating_sub(48);
         let client = self.account_client(&account);
         let item_id = gp.stable_id();
         let snapshot = WallItem::Cloud {
@@ -3973,14 +4242,13 @@ impl LocalViewApp {
                             // One retry for transient network hiccups. A video
                             // without a stream (HTTP 404, still processing) fails
                             // fast and goes straight to the original fallback.
-                            if let Err(e) = &manifest_res {
-                                if !e.to_string().contains("HTTP 404") {
+                            if let Err(e) = &manifest_res
+                                && !e.to_string().contains("HTTP 404") {
                                     std::thread::sleep(std::time::Duration::from_millis(250));
                                     if let Ok(mut guard) = handle.lock() {
                                         manifest_res = guard.get_dash_manifest(&gp.media_key);
                                     }
                                 }
-                            }
                             match manifest_res {
                                 Ok(manifest) => {
                                     let variants =
@@ -4224,8 +4492,11 @@ impl LocalViewApp {
             cx.spawn(async move |this, cx| {
                 let result = cx
                     .background_spawn(async move {
-                        let temp_path = create_private_temp_file(&temp_root, "localview_cloud_", "jpg")
-                            .map_err(|e| anyhow::anyhow!("could not create temp image file: {e}"))?;
+                        let temp_path =
+                            create_private_temp_file(&temp_root, "localview_cloud_", "jpg")
+                                .map_err(|e| {
+                                    anyhow::anyhow!("could not create temp image file: {e}")
+                                })?;
                         match download_cloud_to_file(&gp, &temp_path, &client) {
                             Ok(()) => anyhow::Ok(temp_path),
                             Err(e) => {
@@ -4266,19 +4537,18 @@ impl LocalViewApp {
                                     })
                                     .await;
                                 let _ = this2.update(cx2, |app, cx| {
-                                    if let Some(ref mut v) = app.viewer {
-                                        if v.item_id == item_id {
-                                            match decode_result {
-                                                Ok((w, h, bgra)) => {
-                                                    v.still_image =
-                                                        bgra_to_render_image(w, h, bgra);
-                                                }
-                                                Err(e) => {
-                                                    v.still_error = Some(e);
-                                                }
+                                    if let Some(ref mut v) = app.viewer
+                                        && v.item_id == item_id
+                                    {
+                                        match decode_result {
+                                            Ok((w, h, bgra)) => {
+                                                v.still_image = bgra_to_render_image(w, h, bgra);
                                             }
-                                            cx.notify();
+                                            Err(e) => {
+                                                v.still_error = Some(e);
+                                            }
                                         }
+                                        cx.notify();
                                     }
                                 });
                             })
@@ -4334,7 +4604,9 @@ impl LocalViewApp {
                         if app.stream_generation != generation {
                             return false;
                         }
-                        let Some(ref mut v) = app.viewer else { return false };
+                        let Some(ref mut v) = app.viewer else {
+                            return false;
+                        };
                         if v.item_id != item_id {
                             return false;
                         }
@@ -4498,25 +4770,17 @@ impl LocalViewApp {
         }
         let mut items: Vec<WallItem> = self.items.to_vec();
         for w in items.iter_mut() {
-            if let WallItem::Cloud {
-                account: a,
-                item,
-            } = w
+            if let WallItem::Cloud { account: a, item } = w
+                && a.eq_ignore_ascii_case(account)
+                && (item.media_key == media_key
+                    || (!dedup.is_empty() && item.effective_dedup_key() == dedup))
             {
-                if a.eq_ignore_ascii_case(account)
-                    && (item.media_key == media_key
-                        || (!dedup.is_empty() && item.effective_dedup_key() == dedup))
-                {
-                    f(item);
-                }
+                f(item);
             }
         }
         self.items = Arc::from(items);
         if let Some(v) = self.viewer.as_mut()
-            && let Some(WallItem::Cloud {
-                account: a,
-                item,
-            }) = v.wall_snapshot.as_mut()
+            && let Some(WallItem::Cloud { account: a, item }) = v.wall_snapshot.as_mut()
             && a.eq_ignore_ascii_case(account)
             && (item.media_key == media_key
                 || (!dedup.is_empty() && item.effective_dedup_key() == dedup))
@@ -4538,8 +4802,7 @@ impl LocalViewApp {
                 .map(|i| i.effective_dedup_key().to_string())
                 .unwrap_or_default();
             acc.items.retain(|i| {
-                i.media_key != media_key
-                    && (dedup.is_empty() || i.effective_dedup_key() != dedup)
+                i.media_key != media_key && (dedup.is_empty() || i.effective_dedup_key() != dedup)
             });
         }
         self.recompute_auto_tags();
@@ -4655,7 +4918,11 @@ impl LocalViewApp {
         } else {
             "Removed from archive"
         };
-        let busy = if new_val { "Archivingâ€¦" } else { "Unarchivingâ€¦" };
+        let busy = if new_val {
+            "Archivingâ€¦"
+        } else {
+            "Unarchivingâ€¦"
+        };
         let acc2 = account.clone();
         let mk2 = media_key.clone();
         self.run_cloud_action(
@@ -4776,13 +5043,10 @@ impl LocalViewApp {
         cx.notify();
     }
 
-    fn start_edit_labels(
-        &mut self,
-        kind: LabelKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(key) = self.viewer_item_key() else { return };
+    fn start_edit_labels(&mut self, kind: LabelKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.viewer_item_key() else {
+            return;
+        };
         let draft = match kind {
             LabelKind::Tags => self
                 .item_tags
@@ -4814,7 +5078,12 @@ impl LocalViewApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.viewer.as_ref().and_then(|v| v.label_edit.as_ref()).is_none() {
+        if self
+            .viewer
+            .as_ref()
+            .and_then(|v| v.label_edit.as_ref())
+            .is_none()
+        {
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -4829,19 +5098,16 @@ impl LocalViewApp {
                 cx.notify();
             }
             "v" if ctrl => {
-                if let Some(item) = cx.read_from_clipboard() {
-                    if let Some(text) = item.text() {
-                        if let Some(edit) =
-                            self.viewer.as_mut().and_then(|v| v.label_edit.as_mut())
-                        {
-                            let is_tags = edit.kind == LabelKind::Tags;
-                            for c in text.chars() {
-                                if c == '\r' || c == '\n' {
-                                    edit.draft.push(if is_tags { ',' } else { ' ' });
-                                } else if !c.is_control() {
-                                    edit.draft.push(c);
-                                }
-                            }
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                    && let Some(edit) = self.viewer.as_mut().and_then(|v| v.label_edit.as_mut())
+                {
+                    let is_tags = edit.kind == LabelKind::Tags;
+                    for c in text.chars() {
+                        if c == '\r' || c == '\n' {
+                            edit.draft.push(if is_tags { ',' } else { ' ' });
+                        } else if !c.is_control() {
+                            edit.draft.push(c);
                         }
                     }
                 }
@@ -4850,22 +5116,18 @@ impl LocalViewApp {
             _ => {
                 let ctrl_or_alt =
                     event.keystroke.modifiers.control || event.keystroke.modifiers.alt;
-                if !ctrl_or_alt {
-                    if let Some(ch) = event.keystroke.key_char.as_deref() {
-                        if let Some(edit) =
-                            self.viewer.as_mut().and_then(|v| v.label_edit.as_mut())
-                        {
-                            let is_tags = edit.kind == LabelKind::Tags;
-                            for c in ch.chars() {
-                                if c != '\r' && c != '\n' && !c.is_control() {
-                                    edit.draft.push(c);
-                                } else if c == '\n' && is_tags {
-                                    edit.draft.push(',');
-                                }
+                if !ctrl_or_alt && let Some(ch) = event.keystroke.key_char.as_deref() {
+                    if let Some(edit) = self.viewer.as_mut().and_then(|v| v.label_edit.as_mut()) {
+                        let is_tags = edit.kind == LabelKind::Tags;
+                        for c in ch.chars() {
+                            if c != '\r' && c != '\n' && !c.is_control() {
+                                edit.draft.push(c);
+                            } else if c == '\n' && is_tags {
+                                edit.draft.push(',');
                             }
                         }
-                        cx.notify();
                     }
+                    cx.notify();
                 }
             }
         }
@@ -4873,7 +5135,9 @@ impl LocalViewApp {
     }
 
     fn save_label_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.viewer_item_key() else { return };
+        let Some(key) = self.viewer_item_key() else {
+            return;
+        };
         let Some(edit) = self.viewer.as_mut().and_then(|v| v.label_edit.take()) else {
             return;
         };
@@ -4918,7 +5182,12 @@ impl LocalViewApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.viewer.as_ref().and_then(|v| v.caption_edit.as_ref()).is_none() {
+        if self
+            .viewer
+            .as_ref()
+            .and_then(|v| v.caption_edit.as_ref())
+            .is_none()
+        {
             return;
         }
         let key = event.keystroke.key.as_str();
@@ -4937,36 +5206,30 @@ impl LocalViewApp {
                 cx.notify();
             }
             "v" if ctrl => {
-                if let Some(item) = cx.read_from_clipboard() {
-                    if let Some(text) = item.text() {
-                        if let Some(edit) =
-                            self.viewer.as_mut().and_then(|v| v.caption_edit.as_mut())
-                        {
-                            for c in text.chars() {
-                                if c != '\r' && c != '\n' && !c.is_control() {
-                                    edit.push(c);
-                                }
-                            }
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                    && let Some(edit) = self.viewer.as_mut().and_then(|v| v.caption_edit.as_mut())
+                {
+                    for c in text.chars() {
+                        if c != '\r' && c != '\n' && !c.is_control() {
+                            edit.push(c);
                         }
                     }
                 }
                 cx.notify();
             }
             _ => {
-                let ctrl_or_alt = event.keystroke.modifiers.control || event.keystroke.modifiers.alt;
-                if !ctrl_or_alt {
-                    if let Some(ch) = event.keystroke.key_char.as_deref() {
-                        if let Some(edit) =
-                            self.viewer.as_mut().and_then(|v| v.caption_edit.as_mut())
-                        {
-                            for c in ch.chars() {
-                                if c != '\r' && c != '\n' && !c.is_control() {
-                                    edit.push(c);
-                                }
+                let ctrl_or_alt =
+                    event.keystroke.modifiers.control || event.keystroke.modifiers.alt;
+                if !ctrl_or_alt && let Some(ch) = event.keystroke.key_char.as_deref() {
+                    if let Some(edit) = self.viewer.as_mut().and_then(|v| v.caption_edit.as_mut()) {
+                        for c in ch.chars() {
+                            if c != '\r' && c != '\n' && !c.is_control() {
+                                edit.push(c);
                             }
                         }
-                        cx.notify();
                     }
+                    cx.notify();
                 }
             }
         }
@@ -4977,16 +5240,16 @@ impl LocalViewApp {
         let Some((_, account, item)) = self.viewer_cloud() else {
             return;
         };
-        let Some(text) = self
-            .viewer
-            .as_mut()
-            .and_then(|v| v.caption_edit.take())
-        else {
+        let Some(text) = self.viewer.as_mut().and_then(|v| v.caption_edit.take()) else {
             return;
         };
         self.focus_handle.focus(window, cx);
         let text = text.trim().to_string();
-        let new_val = if text.is_empty() { None } else { Some(text.clone()) };
+        let new_val = if text.is_empty() {
+            None
+        } else {
+            Some(text.clone())
+        };
         if new_val == item.caption {
             cx.notify();
             return;
@@ -5153,25 +5416,24 @@ impl LocalViewApp {
                 self.focus_handle.focus(window, cx);
             }
             "v" if ctrl => {
-                if let Some(item) = cx.read_from_clipboard() {
-                    if let Some(text) = item.text() {
-                        let cleaned: String = text.trim().chars().filter(|c| !c.is_control()).collect();
-                        if !cleaned.is_empty() {
-                            self.filter.query.push_str(&cleaned);
-                            changed = true;
-                        }
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    let cleaned: String = text.trim().chars().filter(|c| !c.is_control()).collect();
+                    if !cleaned.is_empty() {
+                        self.filter.query.push_str(&cleaned);
+                        changed = true;
                     }
                 }
             }
             _ => {
-                let ctrl_or_alt = event.keystroke.modifiers.control || event.keystroke.modifiers.alt;
-                if !ctrl_or_alt {
-                    if let Some(ch) = event.keystroke.key_char.as_deref() {
-                        for c in ch.chars() {
-                            if !c.is_control() {
-                                self.filter.query.push(c);
-                                changed = true;
-                            }
+                let ctrl_or_alt =
+                    event.keystroke.modifiers.control || event.keystroke.modifiers.alt;
+                if !ctrl_or_alt && let Some(ch) = event.keystroke.key_char.as_deref() {
+                    for c in ch.chars() {
+                        if !c.is_control() {
+                            self.filter.query.push(c);
+                            changed = true;
                         }
                     }
                 }
@@ -5213,7 +5475,10 @@ impl LocalViewApp {
             return None;
         }
         let frac = (done as f64 / total as f64).clamp(0.0, 1.0);
-        Some(((frac * v.video_duration_ms as f64) as u64).min(v.video_duration_ms.saturating_sub(500)))
+        Some(
+            ((frac * v.video_duration_ms as f64) as u64)
+                .min(v.video_duration_ms.saturating_sub(500)),
+        )
     }
 
     /// Map a window x coordinate on the seek-bar row to a media position (the
@@ -5227,11 +5492,11 @@ impl LocalViewApp {
             }
             let frac = ((window_x - 32.0) / track_w.max(1.0)).clamp(0.0, 1.0);
             let mut target_ms = (frac * v.video_duration_ms as f32) as u64;
-            if let Some(limit) = Self::buffered_seek_limit(v) {
-                if target_ms > limit {
-                    target_ms = limit;
-                    clamped = true;
-                }
+            if let Some(limit) = Self::buffered_seek_limit(v)
+                && target_ms > limit
+            {
+                target_ms = limit;
+                clamped = true;
             }
             v.video_pos_ms = target_ms;
             if let Some(ref s) = v.video {
@@ -5260,11 +5525,11 @@ impl LocalViewApp {
                 target = target.max(0);
             }
             let mut target = target as u64;
-            if let Some(limit) = Self::buffered_seek_limit(v) {
-                if target > limit {
-                    target = limit;
-                    clamped_hit = true;
-                }
+            if let Some(limit) = Self::buffered_seek_limit(v)
+                && target > limit
+            {
+                target = limit;
+                clamped_hit = true;
             }
             v.video_pos_ms = target;
             session.send(VideoCommand::Seek {
@@ -5339,10 +5604,7 @@ impl LocalViewApp {
                         v.subtitle_enabled = true;
                         v.subtitle_name = Some(name.clone());
                         v.subtitle_path = Some(path.clone());
-                        app.set_viewer_toast(
-                            format!("Loaded {n} subtitle cues from {name}"),
-                            cx,
-                        );
+                        app.set_viewer_toast(format!("Loaded {n} subtitle cues from {name}"), cx);
                     }
                     Ok(_) => app.set_viewer_toast("Subtitle file has no cues", cx),
                     Err(e) => app.set_viewer_toast(format!("Subtitle load failed: {e}"), cx),
@@ -5401,11 +5663,11 @@ impl LocalViewApp {
                 if app.toast_epoch != epoch {
                     return;
                 }
-                if let Some(v) = app.viewer.as_mut() {
-                    if v.toast.is_some() {
-                        v.toast = None;
-                        cx.notify();
-                    }
+                if let Some(v) = app.viewer.as_mut()
+                    && v.toast.is_some()
+                {
+                    v.toast = None;
+                    cx.notify();
                 }
             });
         })
@@ -5417,26 +5679,26 @@ impl LocalViewApp {
     /// video is actively playing and no panel/menu is open).
     fn note_controls_activity(&mut self, cx: &mut Context<Self>) {
         let now = std::time::Instant::now();
-        if let Some(t) = self.last_controls_bump {
-            if now.duration_since(t) < std::time::Duration::from_millis(300) {
-                if self.viewer.as_ref().is_some_and(|v| !v.controls_visible) {
-                    if let Some(v) = self.viewer.as_mut() {
-                        v.controls_visible = true;
-                    }
-                    cx.notify();
+        if let Some(t) = self.last_controls_bump
+            && now.duration_since(t) < std::time::Duration::from_millis(300)
+        {
+            if self.viewer.as_ref().is_some_and(|v| !v.controls_visible) {
+                if let Some(v) = self.viewer.as_mut() {
+                    v.controls_visible = true;
                 }
-                return;
+                cx.notify();
             }
+            return;
         }
         self.last_controls_bump = Some(now);
         self.controls_epoch += 1;
         let epoch = self.controls_epoch;
         let mut changed = false;
-        if let Some(v) = self.viewer.as_mut() {
-            if !v.controls_visible {
-                v.controls_visible = true;
-                changed = true;
-            }
+        if let Some(v) = self.viewer.as_mut()
+            && !v.controls_visible
+        {
+            v.controls_visible = true;
+            changed = true;
         }
         if changed {
             cx.notify();
@@ -5460,13 +5722,12 @@ impl LocalViewApp {
                         && !v.show_info
                         && v.caption_edit.is_none()
                 });
-                if hide {
-                    if let Some(v) = app.viewer.as_mut() {
-                        if v.controls_visible {
-                            v.controls_visible = false;
-                            cx.notify();
-                        }
-                    }
+                if hide
+                    && let Some(v) = app.viewer.as_mut()
+                    && v.controls_visible
+                {
+                    v.controls_visible = false;
+                    cx.notify();
                 }
             });
         })
@@ -5477,12 +5738,18 @@ impl LocalViewApp {
     /// (`None` = Auto, which re-measures the connection first) while keeping
     /// the playback position. The choice is saved as the default quality.
     fn restart_stream_at_quality(&mut self, target: Option<u32>, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_ref() else { return };
+        let Some(v) = self.viewer.as_ref() else {
+            return;
+        };
         let Some(manifest) = v.dash_manifest.clone() else {
             self.set_viewer_toast("Quality switching needs a DASH stream", cx);
             return;
         };
-        if self.viewer_wall().and_then(|w| w.as_cloud().cloned()).is_none() {
+        if self
+            .viewer_wall()
+            .and_then(|w| w.as_cloud().cloned())
+            .is_none()
+        {
             return;
         }
         let item_id = v.item_id;
@@ -5558,10 +5825,7 @@ impl LocalViewApp {
 
             let _ = this.update(cx, |app, cx| {
                 let still_current = app.stream_generation == generation
-                    && app
-                        .viewer
-                        .as_ref()
-                        .is_some_and(|v| v.item_id == item_id);
+                    && app.viewer.as_ref().is_some_and(|v| v.item_id == item_id);
                 if !still_current {
                     return;
                 }
@@ -5628,7 +5892,9 @@ impl LocalViewApp {
     /// original downloads in the background and is played locally (or in VLC
     /// for Matroska) once complete.
     fn play_original_quality(&mut self, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_ref() else { return };
+        let Some(v) = self.viewer.as_ref() else {
+            return;
+        };
         let Some(wall_item) = self.viewer_wall() else {
             return;
         };
@@ -5666,11 +5932,7 @@ impl LocalViewApp {
             })
             .filter(|e| !e.is_empty())
             .unwrap_or_else(|| "mp4".to_string());
-        let path = private_temp_path(
-            &self.temp_dir(),
-            "localview_cloud_original_",
-            &orig_ext,
-        );
+        let path = private_temp_path(&self.temp_dir(), "localview_cloud_original_", &orig_ext);
         let server = match GrowingFileServer::new(path.clone(), total_hint) {
             Ok(s) => s,
             Err(e) => {
@@ -5951,8 +6213,8 @@ impl LocalViewApp {
                             }
                         }
 
-                        if let Some((path_str, cur_pos)) = vlc_launch {
-                            if let Some(vlc) = app.vlc_path.clone() {
+                        if let Some((path_str, cur_pos)) = vlc_launch
+                            && let Some(vlc) = app.vlc_path.clone() {
                                 let growing_server =
                                     app.viewer.as_mut().and_then(|v| v.growing_server.take());
                                 match launch_vlc(&vlc, &path_str, cur_pos) {
@@ -5980,11 +6242,10 @@ impl LocalViewApp {
                                         );
                                     }
                                     Err(e) => {
-                                        if let Some(server) = growing_server {
-                                            if let Some(v) = app.viewer.as_mut() {
+                                        if let Some(server) = growing_server
+                                            && let Some(v) = app.viewer.as_mut() {
                                                 v.growing_server = Some(server);
                                             }
-                                        }
                                         app.set_viewer_toast(
                                             format!("Could not launch VLC: {e}"),
                                             cx,
@@ -5992,7 +6253,6 @@ impl LocalViewApp {
                                     }
                                 }
                             }
-                        }
                         if fully_buffered_now {
                             app.set_viewer_toast(format!("Original {label} fully buffered"), cx);
                         }
@@ -6011,7 +6271,9 @@ impl LocalViewApp {
     /// Launch the current video in VLC (handing off the live stream proxy or
     /// temp file so VLC keeps playing even if the viewer closes).
     fn open_current_in_vlc(&mut self, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_ref() else { return };
+        let Some(v) = self.viewer.as_ref() else {
+            return;
+        };
         let Some(wall_item) = self.viewer_wall() else {
             return;
         };
@@ -6046,10 +6308,7 @@ impl LocalViewApp {
                     // Once complete, hand VLC the real local file (correct
                     // extension for MKV/TS/etc.); while downloading, use the
                     // growing-file HTTP URL.
-                    let done = self
-                        .viewer
-                        .as_ref()
-                        .is_some_and(|v| v.download_done);
+                    let done = self.viewer.as_ref().is_some_and(|v| v.download_done);
                     let url = if done {
                         server.path().display().to_string()
                     } else {
@@ -6062,7 +6321,8 @@ impl LocalViewApp {
                 if let Some((server, url)) = growing_target {
                     match launch_vlc(&vlc, &url, pos_ms) {
                         Ok(()) => {
-                            if let Some(session) = self.viewer.as_mut().and_then(|v| v.video.take()) {
+                            if let Some(session) = self.viewer.as_mut().and_then(|v| v.video.take())
+                            {
                                 session.stop();
                             }
                             self.vlc_growing_handoffs.push(server);
@@ -6092,10 +6352,7 @@ impl LocalViewApp {
                     return;
                 }
                 // 1) Reuse the live DASH stream proxy if the viewer already has one.
-                let existing_proxy = self
-                    .viewer
-                    .as_mut()
-                    .and_then(|v| v.stream_proxy.take());
+                let existing_proxy = self.viewer.as_mut().and_then(|v| v.stream_proxy.take());
                 if let Some(proxy) = existing_proxy {
                     let url = proxy.url();
                     match launch_vlc(&vlc, &url, pos_ms) {
@@ -6121,10 +6378,7 @@ impl LocalViewApp {
                 }
                 // 2) Reuse a downloaded temp file (hand it off so closing the
                 // viewer does not delete it while VLC reads it).
-                let existing_path = self
-                    .viewer
-                    .as_mut()
-                    .and_then(|v| v.cloud_temp_path.take());
+                let existing_path = self.viewer.as_mut().and_then(|v| v.cloud_temp_path.take());
                 if let Some(path) = existing_path {
                     let target = path.to_string_lossy().to_string();
                     match launch_vlc(&vlc, &target, pos_ms) {
@@ -6134,7 +6388,10 @@ impl LocalViewApp {
                                 let old = self.vlc_temp_files.remove(0);
                                 let _ = std::fs::remove_file(old);
                             }
-                            self.set_viewer_toast(format!("Opened {} in VLC", item.display_name()), cx);
+                            self.set_viewer_toast(
+                                format!("Opened {} in VLC", item.display_name()),
+                                cx,
+                            );
                         }
                         Err(e) => {
                             if let Some(v) = self.viewer.as_mut() {
@@ -6155,24 +6412,24 @@ impl LocalViewApp {
                 cx.spawn(async move |this, cx| {
                     let result: anyhow::Result<(Option<StreamProxy>, Option<PathBuf>, String)> = cx
                         .background_spawn(async move {
-                            if item_bg.is_video {
-                                if let Some(handle) = client.clone() {
-                                    let manifest = {
-                                        let mut guard = handle.lock().map_err(|_| {
-                                            anyhow::anyhow!("Google Photos client lock poisoned")
-                                        })?;
-                                        guard.get_dash_manifest(&item_bg.media_key)
-                                    };
-                                    if let Ok(manifest) = manifest {
-                                        if let Ok(proxy) = StreamProxy::start_dash_in(
-                                            &manifest,
-                                            1080,
-                                            Some(&temp_root),
-                                        ) {
-                                            let url = proxy.url();
-                                            return Ok((Some(proxy), None, url));
-                                        }
-                                    }
+                            if item_bg.is_video
+                                && let Some(handle) = client.clone()
+                            {
+                                let manifest = {
+                                    let mut guard = handle.lock().map_err(|_| {
+                                        anyhow::anyhow!("Google Photos client lock poisoned")
+                                    })?;
+                                    guard.get_dash_manifest(&item_bg.media_key)
+                                };
+                                if let Ok(manifest) = manifest
+                                    && let Ok(proxy) = StreamProxy::start_dash_in(
+                                        &manifest,
+                                        1080,
+                                        Some(&temp_root),
+                                    )
+                                {
+                                    let url = proxy.url();
+                                    return Ok((Some(proxy), None, url));
                                 }
                             }
                             let ext: String = item_bg
@@ -6188,13 +6445,15 @@ impl LocalViewApp {
                                 .filter(|c| c.is_ascii_alphanumeric())
                                 .take(8)
                                 .collect();
-                            let ext = if ext.is_empty() { "mp4".to_string() } else { ext };
-                            let path = create_private_temp_file(
-                                &temp_root,
-                                "localview_vlc_",
-                                &ext,
-                            )
-                            .map_err(|e| anyhow::anyhow!("could not create VLC temp file: {e}"))?;
+                            let ext = if ext.is_empty() {
+                                "mp4".to_string()
+                            } else {
+                                ext
+                            };
+                            let path = create_private_temp_file(&temp_root, "localview_vlc_", &ext)
+                                .map_err(|e| {
+                                    anyhow::anyhow!("could not create VLC temp file: {e}")
+                                })?;
                             match download_cloud_to_file(&item_bg, &path, &client) {
                                 Ok(()) => {
                                     let s = path.to_string_lossy().to_string();
@@ -6294,12 +6553,7 @@ impl LocalViewApp {
     }
 
     fn download_single_item(&mut self, item_id: i64, cx: &mut Context<Self>) {
-        let Some(wall_item) = self
-            .items
-            .iter()
-            .find(|w| w.id() == item_id)
-            .cloned()
-        else {
+        let Some(wall_item) = self.items.iter().find(|w| w.id() == item_id).cloned() else {
             return;
         };
         self.context_menu = None;
@@ -6358,12 +6612,7 @@ impl LocalViewApp {
     /// "Open file location": reveal local files in Explorer; cloud items are
     /// saved to Downloads first and then revealed there.
     fn open_item_location(&mut self, item_id: i64, cx: &mut Context<Self>) {
-        let Some(wall_item) = self
-            .items
-            .iter()
-            .find(|w| w.id() == item_id)
-            .cloned()
-        else {
+        let Some(wall_item) = self.items.iter().find(|w| w.id() == item_id).cloned() else {
             return;
         };
         self.context_menu = None;
@@ -6391,11 +6640,9 @@ impl LocalViewApp {
                     let _ = this.update(cx, |app, cx| {
                         match result {
                             Ok(path) => match reveal_in_explorer(&path) {
-                                Ok(()) => app.set_status(
-                                    format!("Showing {}", path.display()),
-                                    false,
-                                    cx,
-                                ),
+                                Ok(()) => {
+                                    app.set_status(format!("Showing {}", path.display()), false, cx)
+                                }
                                 Err(e) => app.set_status(
                                     format!(
                                         "Saved to {} (could not open Explorer: {e})",
@@ -6457,7 +6704,12 @@ impl LocalViewApp {
         cx.notify();
     }
 
-    fn start_bulk_download(&mut self, targets: Vec<WallItem>, dir: PathBuf, cx: &mut Context<Self>) {
+    fn start_bulk_download(
+        &mut self,
+        targets: Vec<WallItem>,
+        dir: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         let total = targets.len();
         let jobs: Vec<BulkWJob> = targets
             .into_iter()
@@ -6488,20 +6740,18 @@ impl LocalViewApp {
                     "Bulk download {}/{total}: {name}",
                     i + 1
                 )));
-                let dest = write_unique_file_atomic(&dir_bg, &name, |part| {
-                    match &job {
-                        BulkWJob::Local { path, .. } => {
-                            if *path == part {
-                                Ok(())
-                            } else {
-                                std::fs::copy(path, part)
-                                    .map(|_| ())
-                                    .map_err(|e| e.to_string())
-                            }
+                let dest = write_unique_file_atomic(&dir_bg, &name, |part| match &job {
+                    BulkWJob::Local { path, .. } => {
+                        if *path == part {
+                            Ok(())
+                        } else {
+                            std::fs::copy(path, part)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
                         }
-                        BulkWJob::Cloud { item, client, .. } => {
-                            download_cloud_to_file(item, part, client).map_err(|e| e.to_string())
-                        }
+                    }
+                    BulkWJob::Cloud { item, client, .. } => {
+                        download_cloud_to_file(item, part, client).map_err(|e| e.to_string())
                     }
                 });
                 match dest {
@@ -6665,8 +6915,9 @@ impl LocalViewApp {
             )
             // Download a single copy to Downloads.
             .child(
-                row_style("ctx-download", "â¬‡  Download".into(), false)
-                    .on_click(cx.listener(move |app, _, _, cx| app.download_single_item(item_id, cx))),
+                row_style("ctx-download", "â¬‡  Download".into(), false).on_click(
+                    cx.listener(move |app, _, _, cx| app.download_single_item(item_id, cx)),
+                ),
             )
             // Select checkbox (multi-select for bulk actions).
             .child(
@@ -6689,7 +6940,10 @@ impl LocalViewApp {
             .child(
                 row_style(
                     "ctx-bulk",
-                    format!("â‡©  Bulk download  {}", if bulk_open { "â–¾" } else { "â–¸" }),
+                    format!(
+                        "â‡©  Bulk download  {}",
+                        if bulk_open { "â–¾" } else { "â–¸" }
+                    ),
                     false,
                 )
                 .on_click(cx.listener(|app, _, _, cx| {
@@ -6714,9 +6968,15 @@ impl LocalViewApp {
                         .items_center()
                         .gap_2()
                         .text_xs()
-                        .text_color(paint(if sel_dim { pal().muted } else { pal().accent_text }))
+                        .text_color(paint(if sel_dim {
+                            pal().muted
+                        } else {
+                            pal().accent_text
+                        }))
                         .bg(paint(pal().transparent))
-                        .when(!sel_dim, |el| el.cursor_pointer().hover(|s| s.bg(paint(pal().surface_3))))
+                        .when(!sel_dim, |el| {
+                            el.cursor_pointer().hover(|s| s.bg(paint(pal().surface_3)))
+                        })
                         .child(format!("Download selected ({selected_count})"))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if selected_count > 0 {
@@ -6902,16 +7162,34 @@ impl LocalViewApp {
             .rounded_full()
             .border_1()
             .border_color(paint(if active { pal().accent } else { pal().border }))
-            .bg(paint(if active { pal().accent_dim } else { pal().surface_2 }))
-            .hover(|s| s.bg(paint(if active { pal().accent_soft } else { pal().surface_3 })))
+            .bg(paint(if active {
+                pal().accent_dim
+            } else {
+                pal().surface_2
+            }))
+            .hover(|s| {
+                s.bg(paint(if active {
+                    pal().accent_soft
+                } else {
+                    pal().surface_3
+                }))
+            })
             .text_xs()
-            .text_color(paint(if active { pal().accent_text_strong } else { pal().text }))
+            .text_color(paint(if active {
+                pal().accent_text_strong
+            } else {
+                pal().text
+            }))
             .cursor_pointer()
             .child(label)
             .on_click(cx.listener(move |app, _, _, cx| on_click(app, cx)))
     }
 
-    fn render_topbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_topbar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let search_focused = self.search_focus.is_focused(window);
         let query = self.filter.query.clone();
         let has_accounts = !self.settings.google_accounts.is_empty();
@@ -6978,7 +7256,11 @@ impl LocalViewApp {
                     .rounded_lg()
                     .bg(paint(pal().surface_2))
                     .border_1()
-                    .border_color(paint(if search_focused { pal().accent } else { pal().border }))
+                    .border_color(paint(if search_focused {
+                        pal().accent
+                    } else {
+                        pal().border
+                    }))
                     .cursor_pointer()
                     .track_focus(&self.search_focus)
                     .on_mouse_down(
@@ -7012,7 +7294,10 @@ impl LocalViewApp {
                                 .text_color(paint(pal().text))
                                 .whitespace_nowrap()
                                 .overflow_hidden()
-                                .child(format!("{query}{}", if search_focused { "â–" } else { "" })),
+                                .child(format!(
+                                    "{query}{}",
+                                    if search_focused { "â–" } else { "" }
+                                )),
                         )
                         .child(
                             div()
@@ -7050,7 +7335,12 @@ impl LocalViewApp {
                     .gap_2()
                     .cursor_pointer()
                     .child(div().text_sm().text_color(paint(pal().muted)).child("âš™"))
-                    .child(div().text_xs().text_color(paint(pal().text)).child("Settings"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(paint(pal().text))
+                            .child("Settings"),
+                    )
                     .on_click(cx.listener(|app, _, _, cx| app.open_settings(cx))),
             )
             .when(!has_accounts, |el| {
@@ -7067,9 +7357,9 @@ impl LocalViewApp {
                         .text_color(paint(0xffffff))
                         .cursor_pointer()
                         .child("ï¼‹ Google Photos")
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.open_add_account(window, cx)
-                        })),
+                        .on_click(
+                            cx.listener(|app, _, window, cx| app.open_add_account(window, cx)),
+                        ),
                 )
             })
             .when(has_accounts, |el| {
@@ -7079,9 +7369,17 @@ impl LocalViewApp {
                         .px_2p5()
                         .py_1p5()
                         .rounded_md()
-                        .bg(paint(if menu_open { pal().surface_3 } else { pal().surface_2 }))
+                        .bg(paint(if menu_open {
+                            pal().surface_3
+                        } else {
+                            pal().surface_2
+                        }))
                         .border_1()
-                        .border_color(paint(if menu_open { pal().accent } else { pal().border }))
+                        .border_color(paint(if menu_open {
+                            pal().accent
+                        } else {
+                            pal().border
+                        }))
                         .hover(|s| s.bg(paint(pal().surface_3)))
                         .flex()
                         .items_center()
@@ -7262,7 +7560,10 @@ impl LocalViewApp {
                         .text_xs()
                         .text_color(paint(pal().accent))
                         .cursor_pointer()
-                        .child(format!("Clear {extra} filter{}", if extra == 1 { "" } else { "s" }))
+                        .child(format!(
+                            "Clear {extra} filter{}",
+                            if extra == 1 { "" } else { "s" }
+                        ))
                         .on_click(cx.listener(|app, _, _, cx| app.reset_filters(cx))),
                 )
             })
@@ -7279,17 +7580,35 @@ impl LocalViewApp {
                     .px_2p5()
                     .py_1p5()
                     .rounded_md()
-                    .bg(paint(if view_open { pal().surface_3 } else { pal().surface_2 }))
+                    .bg(paint(if view_open {
+                        pal().surface_3
+                    } else {
+                        pal().surface_2
+                    }))
                     .border_1()
-                    .border_color(paint(if view_open { pal().accent } else { pal().border }))
+                    .border_color(paint(if view_open {
+                        pal().accent
+                    } else {
+                        pal().border
+                    }))
                     .hover(|s| s.bg(paint(pal().surface_3)))
                     .flex()
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
-                    .child(div().text_xs().text_color(paint(pal().accent)).child(view_glyph))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(paint(pal().accent))
+                            .child(view_glyph),
+                    )
                     .child(div().text_xs().text_color(paint(pal().muted)).child("View"))
-                    .child(div().text_xs().text_color(paint(pal().text)).child(view_label))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(paint(pal().text))
+                            .child(view_label),
+                    )
                     .child(div().text_xs().text_color(paint(pal().muted)).child("â–¾"))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.view_menu_open = !app.view_menu_open;
@@ -7304,16 +7623,29 @@ impl LocalViewApp {
                     .px_2p5()
                     .py_1p5()
                     .rounded_md()
-                    .bg(paint(if sort_open { pal().surface_3 } else { pal().surface_2 }))
+                    .bg(paint(if sort_open {
+                        pal().surface_3
+                    } else {
+                        pal().surface_2
+                    }))
                     .border_1()
-                    .border_color(paint(if sort_open { pal().accent } else { pal().border }))
+                    .border_color(paint(if sort_open {
+                        pal().accent
+                    } else {
+                        pal().border
+                    }))
                     .hover(|s| s.bg(paint(pal().surface_3)))
                     .flex()
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
                     .child(div().text_xs().text_color(paint(pal().muted)).child("Sort"))
-                    .child(div().text_xs().text_color(paint(pal().text)).child(sort_label))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(paint(pal().text))
+                            .child(sort_label),
+                    )
                     .child(div().text_xs().text_color(paint(pal().muted)).child("â–¾"))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.sort_menu_open = !app.sort_menu_open;
@@ -7403,12 +7735,31 @@ impl LocalViewApp {
             .items_center()
             .justify_between()
             .cursor_pointer()
-            .bg(paint(if active { pal().accent_dim } else { pal().transparent }))
-            .hover(|s| s.bg(paint(if active { pal().accent_soft } else { pal().surface_2 })))
+            .bg(paint(if active {
+                pal().accent_dim
+            } else {
+                pal().transparent
+            }))
+            .hover(|s| {
+                s.bg(paint(if active {
+                    pal().accent_soft
+                } else {
+                    pal().surface_2
+                }))
+            })
             .text_sm()
-            .text_color(paint(if active { pal().accent_text } else { pal().text_2 }))
+            .text_color(paint(if active {
+                pal().accent_text
+            } else {
+                pal().text_2
+            }))
             .child(label)
-            .child(div().text_xs().text_color(paint(pal().muted)).child(count.to_string()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(paint(pal().muted))
+                    .child(count.to_string()),
+            )
             .on_click(cx.listener(move |app, _, _, cx| app.apply_preset(preset.clone(), cx)))
     }
 
@@ -7595,66 +7946,69 @@ impl LocalViewApp {
                                 .flex()
                                 .flex_col()
                                 .gap_0p5()
-                                .children(cat_facets.iter().enumerate().map(|(idx, (name, count))| {
-                        let active = f
-                            .category_filter
-                            .as_deref()
-                            .is_some_and(|c| c.eq_ignore_ascii_case(name));
-                        let name_click = name.clone();
-                        div()
-                            .id(("sb-category", idx))
-                            .px_2()
-                            .py_1p5()
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .cursor_pointer()
-                            .bg(paint(if active {
-                                pal().accent_dim
-                            } else {
-                                pal().transparent
-                            }))
-                            .hover(|s| {
-                                s.bg(paint(if active {
-                                    pal().accent_soft
-                                } else {
-                                    pal().surface_2
-                                }))
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(paint(if active {
-                                        pal().accent_text
-                                    } else {
-                                        pal().text_2
-                                    }))
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .child(format!("â–¸ {name}")),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(paint(pal().muted))
-                                    .child(count.to_string()),
-                            )
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                let next = if app
-                                    .filter
-                                    .category_filter
-                                    .as_deref()
-                                    .is_some_and(|c| c.eq_ignore_ascii_case(&name_click))
-                                {
-                                    None
-                                } else {
-                                    Some(name_click.clone())
-                                };
-                                app.filter.category_filter = next;
-                                app.after_filter_change(cx);
-                            }))
-                    }))
+                                .children(cat_facets.iter().enumerate().map(
+                                    |(idx, (name, count))| {
+                                        let active = f
+                                            .category_filter
+                                            .as_deref()
+                                            .is_some_and(|c| c.eq_ignore_ascii_case(name));
+                                        let name_click = name.clone();
+                                        div()
+                                            .id(("sb-category", idx))
+                                            .px_2()
+                                            .py_1p5()
+                                            .rounded_md()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .bg(paint(if active {
+                                                pal().accent_dim
+                                            } else {
+                                                pal().transparent
+                                            }))
+                                            .hover(|s| {
+                                                s.bg(paint(if active {
+                                                    pal().accent_soft
+                                                } else {
+                                                    pal().surface_2
+                                                }))
+                                            })
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(paint(if active {
+                                                        pal().accent_text
+                                                    } else {
+                                                        pal().text_2
+                                                    }))
+                                                    .whitespace_nowrap()
+                                                    .overflow_hidden()
+                                                    .child(format!("â–¸ {name}")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(paint(pal().muted))
+                                                    .child(count.to_string()),
+                                            )
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                let next = if app
+                                                    .filter
+                                                    .category_filter
+                                                    .as_deref()
+                                                    .is_some_and(|c| {
+                                                        c.eq_ignore_ascii_case(&name_click)
+                                                    }) {
+                                                    None
+                                                } else {
+                                                    Some(name_click.clone())
+                                                };
+                                                app.filter.category_filter = next;
+                                                app.after_filter_change(cx);
+                                            }))
+                                    },
+                                )),
                         )
                     })
             })
@@ -7679,66 +8033,69 @@ impl LocalViewApp {
                                 .flex()
                                 .flex_col()
                                 .gap_0p5()
-                                .children(tag_facets.iter().enumerate().map(|(idx, (name, count))| {
-                        let active = f
-                            .tag_filter
-                            .as_deref()
-                            .is_some_and(|t| t.eq_ignore_ascii_case(name));
-                        let name_click = name.clone();
-                        div()
-                            .id(("sb-tag", idx))
-                            .px_2()
-                            .py_1p5()
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .cursor_pointer()
-                            .bg(paint(if active {
-                                pal().accent_dim
-                            } else {
-                                pal().transparent
-                            }))
-                            .hover(|s| {
-                                s.bg(paint(if active {
-                                    pal().accent_soft
-                                } else {
-                                    pal().surface_2
-                                }))
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(paint(if active {
-                                        pal().accent_text
-                                    } else {
-                                        pal().text_2
-                                    }))
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .child(format!("#{name}")),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(paint(pal().muted))
-                                    .child(count.to_string()),
-                            )
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                let next = if app
-                                    .filter
-                                    .tag_filter
-                                    .as_deref()
-                                    .is_some_and(|t| t.eq_ignore_ascii_case(&name_click))
-                                {
-                                    None
-                                } else {
-                                    Some(name_click.clone())
-                                };
-                                app.filter.tag_filter = next;
-                                app.after_filter_change(cx);
-                            }))
-                    }))
+                                .children(tag_facets.iter().enumerate().map(
+                                    |(idx, (name, count))| {
+                                        let active = f
+                                            .tag_filter
+                                            .as_deref()
+                                            .is_some_and(|t| t.eq_ignore_ascii_case(name));
+                                        let name_click = name.clone();
+                                        div()
+                                            .id(("sb-tag", idx))
+                                            .px_2()
+                                            .py_1p5()
+                                            .rounded_md()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .cursor_pointer()
+                                            .bg(paint(if active {
+                                                pal().accent_dim
+                                            } else {
+                                                pal().transparent
+                                            }))
+                                            .hover(|s| {
+                                                s.bg(paint(if active {
+                                                    pal().accent_soft
+                                                } else {
+                                                    pal().surface_2
+                                                }))
+                                            })
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(paint(if active {
+                                                        pal().accent_text
+                                                    } else {
+                                                        pal().text_2
+                                                    }))
+                                                    .whitespace_nowrap()
+                                                    .overflow_hidden()
+                                                    .child(format!("#{name}")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(paint(pal().muted))
+                                                    .child(count.to_string()),
+                                            )
+                                            .on_click(cx.listener(move |app, _, _, cx| {
+                                                let next = if app
+                                                    .filter
+                                                    .tag_filter
+                                                    .as_deref()
+                                                    .is_some_and(|t| {
+                                                        t.eq_ignore_ascii_case(&name_click)
+                                                    }) {
+                                                    None
+                                                } else {
+                                                    Some(name_click.clone())
+                                                };
+                                                app.filter.tag_filter = next;
+                                                app.after_filter_change(cx);
+                                            }))
+                                    },
+                                )),
                         )
                     })
             })
@@ -7761,7 +8118,8 @@ impl LocalViewApp {
             )
             .children(accounts_snapshot.into_iter().enumerate().map(
                 |(idx, (email, count, loading, loaded, error))| {
-                    let in_scope = matches!(&f.scope, ViewScope::Account(e) if e.eq_ignore_ascii_case(&email));
+                    let in_scope =
+                        matches!(&f.scope, ViewScope::Account(e) if e.eq_ignore_ascii_case(&email));
                     let display_name = account_display_name(&email).to_string();
                     let initial: String = display_name
                         .chars()
@@ -7792,8 +8150,18 @@ impl LocalViewApp {
                         .items_center()
                         .gap_2()
                         .cursor_pointer()
-                        .bg(paint(if in_scope { pal().accent_dim } else { pal().transparent }))
-                        .hover(|s| s.bg(paint(if in_scope { pal().accent_soft } else { pal().surface_2 })))
+                        .bg(paint(if in_scope {
+                            pal().accent_dim
+                        } else {
+                            pal().transparent
+                        }))
+                        .hover(|s| {
+                            s.bg(paint(if in_scope {
+                                pal().accent_soft
+                            } else {
+                                pal().surface_2
+                            }))
+                        })
                         .child(
                             div()
                                 .w(px(26.0))
@@ -7818,7 +8186,11 @@ impl LocalViewApp {
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(paint(if in_scope { pal().accent_text } else { pal().text }))
+                                        .text_color(paint(if in_scope {
+                                            pal().accent_text
+                                        } else {
+                                            pal().text
+                                        }))
                                         .whitespace_nowrap()
                                         .overflow_hidden()
                                         .child(display_name),
@@ -7826,7 +8198,11 @@ impl LocalViewApp {
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(paint(if error.is_some() { pal().danger } else { pal().muted }))
+                                        .text_color(paint(if error.is_some() {
+                                            pal().danger
+                                        } else {
+                                            pal().muted
+                                        }))
                                         .child(status_line),
                                 ),
                         )
@@ -7850,9 +8226,7 @@ impl LocalViewApp {
                     .text_color(paint(pal().accent))
                     .cursor_pointer()
                     .child("ï¼‹ Add Google Account")
-                    .on_click(
-                        cx.listener(|app, _, window, cx| app.open_add_account(window, cx)),
-                    ),
+                    .on_click(cx.listener(|app, _, window, cx| app.open_add_account(window, cx))),
             )
             .when_some(album_account, |el, acc_email| {
                 el.child(div().h(px(10.0)))
@@ -7992,10 +8366,13 @@ impl LocalViewApp {
                         .text_xs()
                         .text_color(paint(pal().text_2))
                         .child(label)
-                        .child(div().text_color(paint(pal().muted)).child(format!("{count}")))
+                        .child(
+                            div()
+                                .text_color(paint(pal().muted))
+                                .child(format!("{count}")),
+                        )
                         .on_click(cx.listener(move |app, _, _, cx| {
-                            app.scroll_handle
-                                .set_offset(point(px(0.0), px(-target_y)));
+                            app.scroll_handle.set_offset(point(px(0.0), px(-target_y)));
                             app.last_scroll_y = target_y;
                             app.schedule_visible_thumbs(cx);
                             cx.notify();
@@ -8021,9 +8398,7 @@ impl LocalViewApp {
                     .map(|i| (self.accounts[i].loading, self.accounts[i].error.clone()))
             })
             .or_else(|| {
-                if self.filter.scope == ViewScope::All
-                    && self.accounts.iter().any(|a| a.loading)
-                {
+                if self.filter.scope == ViewScope::All && self.accounts.iter().any(|a| a.loading) {
                     Some((true, None))
                 } else {
                     None
@@ -8038,7 +8413,10 @@ impl LocalViewApp {
             if self.filter.query.trim().is_empty() {
                 format!("No items in â€œ{title}â€.")
             } else {
-                format!("No items in â€œ{title}â€ match â€œ{}â€.", self.filter.query.trim())
+                format!(
+                    "No items in â€œ{title}â€ match â€œ{}â€.",
+                    self.filter.query.trim()
+                )
             }
         } else if !self.filter.query.trim().is_empty() {
             format!("No items match â€œ{}â€.", self.filter.query.trim())
@@ -8064,7 +8442,8 @@ impl LocalViewApp {
                     if matches!(self.filter.scope, ViewScope::Local) || self.accounts.is_empty() {
                         "No media yet. Add a folder or connect Google Photos.".to_string()
                     } else {
-                        "No media in this view yet. Add a folder or refresh your account.".to_string()
+                        "No media in this view yet. Add a folder or refresh your account."
+                            .to_string()
                     }
                 }
             }
@@ -8087,8 +8466,9 @@ impl LocalViewApp {
     fn render_wall(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let win_size = window.viewport_size();
         let avail_w = (f32::from(win_size.width) - SIDEBAR_WIDTH - 24.0).max(240.0);
-        let avail_h = (f32::from(win_size.height) - TOPBAR_HEIGHT - TOOLBAR_HEIGHT - STATUSBAR_HEIGHT)
-            .max(200.0);
+        let avail_h =
+            (f32::from(win_size.height) - TOPBAR_HEIGHT - TOOLBAR_HEIGHT - STATUSBAR_HEIGHT)
+                .max(200.0);
 
         let old_viewport_h = self.last_viewport_h;
         let mut layout_changed = false;
@@ -8168,11 +8548,7 @@ impl LocalViewApp {
         let total_h = self.layout.total_height.max(avail_h);
         let layout = self.layout.clone();
 
-        let mut canvas = div()
-            .relative()
-            .w_full()
-            .h(px(total_h))
-            .bg(canvas_bg());
+        let mut canvas = div().relative().w_full().h(px(total_h)).bg(canvas_bg());
 
         for (mi, anchor) in layout.months.iter().enumerate() {
             if anchor.y + 40.0 < scroll_y - 320.0 || anchor.y > scroll_y + avail_h + 320.0 {
@@ -8358,11 +8734,7 @@ impl LocalViewApp {
         let total_h = (rows as f32 * row_h + 8.0).max(avail_h);
         let first_row = (scroll_y / row_h).floor() as usize;
         let last_row = (((scroll_y + avail_h) / row_h).ceil() as usize).min(rows.saturating_sub(1));
-        let mut canvas = div()
-            .relative()
-            .w_full()
-            .h(px(total_h))
-            .bg(canvas_bg());
+        let mut canvas = div().relative().w_full().h(px(total_h)).bg(canvas_bg());
 
         for row in first_row..=last_row {
             for col in 0..cols {
@@ -8401,7 +8773,11 @@ impl LocalViewApp {
                     .overflow_hidden()
                     .bg(paint(pal().surface_2))
                     .border_2()
-                    .border_color(paint(if is_selected { pal().accent } else { pal().surface_2 }));
+                    .border_color(paint(if is_selected {
+                        pal().accent
+                    } else {
+                        pal().surface_2
+                    }));
                 if let Some(img_r) = thumb_img {
                     thumb = thumb.child(
                         img(ImageSource::Render(img_r))
@@ -8538,11 +8914,7 @@ impl LocalViewApp {
         let total_h = (n as f32 * row_h + 6.0).max(avail_h);
         let first = (scroll_y / row_h).floor() as usize;
         let last = (((scroll_y + avail_h) / row_h).ceil() as usize).min(n - 1);
-        let mut canvas = div()
-            .relative()
-            .w_full()
-            .h(px(total_h))
-            .bg(canvas_bg());
+        let mut canvas = div().relative().w_full().h(px(total_h)).bg(canvas_bg());
 
         for idx in first..=last {
             let wall_item = &self.items[idx];
@@ -8587,7 +8959,11 @@ impl LocalViewApp {
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
-                    .bg(paint(if is_selected { pal().accent_dim } else { pal().transparent }))
+                    .bg(paint(if is_selected {
+                        pal().accent_dim
+                    } else {
+                        pal().transparent
+                    }))
                     .hover(|s| s.bg(paint(pal().surface_2)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -8634,7 +9010,12 @@ impl LocalViewApp {
                         )
                     })
                     .when(is_cloud, |el| {
-                        el.child(div().text_xs().text_color(paint(pal().cloud_fg)).child("â˜"))
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(paint(pal().cloud_fg))
+                                .child("â˜"),
+                        )
                     })
                     .child(
                         div()
@@ -8794,11 +9175,7 @@ impl LocalViewApp {
             )
             .child(div().w(px(170.0)).px_1p5().child("Account"));
 
-        let mut canvas = div()
-            .relative()
-            .w_full()
-            .h(px(total_h))
-            .bg(canvas_bg());
+        let mut canvas = div().relative().w_full().h(px(total_h)).bg(canvas_bg());
 
         for idx in first..=last {
             let wall_item = &self.items[idx];
@@ -8865,7 +9242,11 @@ impl LocalViewApp {
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
-                    .bg(paint(if is_selected { pal().accent_dim } else { pal().transparent }))
+                    .bg(paint(if is_selected {
+                        pal().accent_dim
+                    } else {
+                        pal().transparent
+                    }))
                     .hover(|s| s.bg(paint(pal().surface_2)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -8972,18 +9353,19 @@ impl LocalViewApp {
     }
 
     /// Large rows with thumbnail, name, caption/place and metadata ("Content").
-    fn render_content(&mut self, scroll_y: f32, avail_h: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_content(
+        &mut self,
+        scroll_y: f32,
+        avail_h: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let n = self.items.len();
         let row_h = CONTENT_ROW_H + CONTENT_GAP;
         let total_h = (n as f32 * row_h + 8.0).max(avail_h);
         let first = (scroll_y / row_h).floor() as usize;
         let last = (((scroll_y + avail_h) / row_h).ceil() as usize).min(n - 1);
 
-        let mut canvas = div()
-            .relative()
-            .w_full()
-            .h(px(total_h))
-            .bg(canvas_bg());
+        let mut canvas = div().relative().w_full().h(px(total_h)).bg(canvas_bg());
 
         for idx in first..=last {
             let wall_item = &self.items[idx];
@@ -9062,7 +9444,11 @@ impl LocalViewApp {
                     .items_center()
                     .gap_3()
                     .cursor_pointer()
-                    .bg(paint(if is_selected { pal().accent_dim } else { pal().surface }))
+                    .bg(paint(if is_selected {
+                        pal().accent_dim
+                    } else {
+                        pal().surface
+                    }))
                     .hover(|s| s.bg(paint(pal().surface_2)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -9140,10 +9526,22 @@ impl LocalViewApp {
                             ),
                     )
                     .when(is_favorite, |el| {
-                        el.child(div().px_2().text_sm().text_color(paint(pal().gold)).child("â˜…"))
+                        el.child(
+                            div()
+                                .px_2()
+                                .text_sm()
+                                .text_color(paint(pal().gold))
+                                .child("â˜…"),
+                        )
                     })
                     .when(is_cloud && !is_favorite, |el| {
-                        el.child(div().px_2().text_sm().text_color(paint(pal().cloud_fg)).child("â˜"))
+                        el.child(
+                            div()
+                                .px_2()
+                                .text_sm()
+                                .text_color(paint(pal().cloud_fg))
+                                .child("â˜"),
+                        )
                     }),
             );
         }
@@ -9186,7 +9584,11 @@ impl LocalViewApp {
             .child(
                 div()
                     .text_xs()
-                    .text_color(paint(if self.status_is_error { pal().danger } else { pal().muted }))
+                    .text_color(paint(if self.status_is_error {
+                        pal().danger
+                    } else {
+                        pal().muted
+                    }))
                     .child(self.status_text.clone()),
             )
             .child(
@@ -9196,7 +9598,11 @@ impl LocalViewApp {
                     .child(format!(
                         "{} local Â· {cloud_n} cloud{}",
                         self.local_items.len(),
-                        if active_loading { " Â· syncingâ€¦" } else { "" }
+                        if active_loading {
+                            " Â· syncingâ€¦"
+                        } else {
+                            ""
+                        }
                     )),
             )
     }
@@ -9278,14 +9684,26 @@ impl LocalViewApp {
                         .items_center()
                         .gap_3()
                         .cursor_pointer()
-                        .bg(paint(if selected { pal().accent_dim } else { pal().transparent }))
+                        .bg(paint(if selected {
+                            pal().accent_dim
+                        } else {
+                            pal().transparent
+                        }))
                         .hover(|s| s.bg(paint(pal().surface_3)))
                         .text_xs()
-                        .text_color(paint(if selected { pal().accent_text } else { pal().text }))
+                        .text_color(paint(if selected {
+                            pal().accent_text
+                        } else {
+                            pal().text
+                        }))
                         .child(
                             div()
                                 .w(px(16.0))
-                                .text_color(paint(if selected { pal().accent } else { pal().muted }))
+                                .text_color(paint(if selected {
+                                    pal().accent
+                                } else {
+                                    pal().muted
+                                }))
                                 .child(if selected { "â—" } else { "" }),
                         )
                         .child(
@@ -9334,10 +9752,18 @@ impl LocalViewApp {
                         .items_center()
                         .justify_between()
                         .cursor_pointer()
-                        .bg(paint(if selected { pal().accent_dim } else { pal().transparent }))
+                        .bg(paint(if selected {
+                            pal().accent_dim
+                        } else {
+                            pal().transparent
+                        }))
                         .hover(|s| s.bg(paint(pal().surface_3)))
                         .text_xs()
-                        .text_color(paint(if selected { pal().accent_text } else { pal().text }))
+                        .text_color(paint(if selected {
+                            pal().accent_text
+                        } else {
+                            pal().text
+                        }))
                         .child(mode.label())
                         .when(selected, |el| {
                             el.child(div().text_color(paint(pal().accent)).child("âœ“"))
@@ -9415,15 +9841,19 @@ impl LocalViewApp {
                             .items_center()
                             .gap_2()
                             .cursor_pointer()
-                            .bg(paint(if is_active { pal().accent_dim } else { pal().transparent }))
+                            .bg(paint(if is_active {
+                                pal().accent_dim
+                            } else {
+                                pal().transparent
+                            }))
                             .hover(|s| s.bg(paint(pal().surface_3)))
-                            .child(
-                                div()
-                                    .w(px(8.0))
-                                    .h(px(8.0))
-                                    .rounded_full()
-                                    .bg(paint(if is_active { pal().accent } else { pal().border })),
-                            )
+                            .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(paint(
+                                if is_active {
+                                    pal().accent
+                                } else {
+                                    pal().border
+                                },
+                            )))
                             .child(
                                 div()
                                     .flex_1()
@@ -9450,7 +9880,9 @@ impl LocalViewApp {
                                     ),
                             )
                             .when(is_active, |el| {
-                                el.child(div().text_xs().text_color(paint(pal().accent)).child("âœ“"))
+                                el.child(
+                                    div().text_xs().text_color(paint(pal().accent)).child("âœ“"),
+                                )
                             })
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.switch_account(&email_for_click, cx)
@@ -9505,7 +9937,12 @@ impl LocalViewApp {
                     .text_color(paint(pal().text))
                     .child(title),
             )
-            .child(div().text_xs().text_color(paint(pal().muted)).child(subtitle))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(paint(pal().muted))
+                    .child(subtitle),
+            )
     }
 
     fn settings_section_label(label: &'static str) -> impl IntoElement + use<> {
@@ -9543,8 +9980,18 @@ impl LocalViewApp {
                 .rounded_lg()
                 .border_1()
                 .border_color(paint(if active { pal().accent } else { pal().border }))
-                .bg(paint(if active { pal().accent_dim } else { pal().surface_2 }))
-                .hover(|s| s.bg(paint(if active { pal().accent_dim } else { pal().surface_3 })))
+                .bg(paint(if active {
+                    pal().accent_dim
+                } else {
+                    pal().surface_2
+                }))
+                .hover(|s| {
+                    s.bg(paint(if active {
+                        pal().accent_dim
+                    } else {
+                        pal().surface_3
+                    }))
+                })
                 .cursor_pointer()
                 .flex()
                 .flex_col()
@@ -9558,7 +10005,11 @@ impl LocalViewApp {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(paint(if active { pal().accent_text } else { pal().text }))
+                                .text_color(paint(if active {
+                                    pal().accent_text
+                                } else {
+                                    pal().text
+                                }))
                                 .child(m.label()),
                         )
                         .when(active, |el| {
@@ -9592,7 +10043,13 @@ impl LocalViewApp {
                         .flex_col()
                         .justify_center()
                         .gap_2()
-                        .child(div().h(px(8.0)).w(px(72.0)).rounded_full().bg(paint(accent)))
+                        .child(
+                            div()
+                                .h(px(8.0))
+                                .w(px(72.0))
+                                .rounded_full()
+                                .bg(paint(accent)),
+                        )
                         .child(
                             div()
                                 .h(px(6.0))
@@ -9601,9 +10058,21 @@ impl LocalViewApp {
                                 .bg(paint(accent))
                                 .opacity(0.45),
                         )
-                        .child(div().h(px(6.0)).w(px(52.0)).rounded_full().bg(paint(surface))),
+                        .child(
+                            div()
+                                .h(px(6.0))
+                                .w(px(52.0))
+                                .rounded_full()
+                                .bg(paint(surface)),
+                        ),
                 )
-                .child(div().w(px(18.0)).h(px(18.0)).rounded_full().bg(paint(accent)));
+                .child(
+                    div()
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .rounded_full()
+                        .bg(paint(accent)),
+                );
             let card = div()
                 .id(("theme-family", f as usize))
                 .w(px(286.0))
@@ -9611,8 +10080,18 @@ impl LocalViewApp {
                 .rounded_lg()
                 .border_1()
                 .border_color(paint(if active { pal().accent } else { pal().border }))
-                .bg(paint(if active { pal().accent_dim } else { pal().surface_2 }))
-                .hover(|s| s.bg(paint(if active { pal().accent_dim } else { pal().surface_3 })))
+                .bg(paint(if active {
+                    pal().accent_dim
+                } else {
+                    pal().surface_2
+                }))
+                .hover(|s| {
+                    s.bg(paint(if active {
+                        pal().accent_dim
+                    } else {
+                        pal().surface_3
+                    }))
+                })
                 .cursor_pointer()
                 .flex()
                 .flex_col()
@@ -9627,14 +10106,23 @@ impl LocalViewApp {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(paint(if active { pal().accent_text } else { pal().text }))
+                                .text_color(paint(if active {
+                                    pal().accent_text
+                                } else {
+                                    pal().text
+                                }))
                                 .child(f.label()),
                         )
                         .when(active, |el| {
                             el.child(div().text_xs().text_color(paint(pal().accent)).child("âœ“"))
                         }),
                 )
-                .child(div().text_xs().text_color(paint(pal().muted)).child(f.description()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(paint(pal().muted))
+                        .child(f.description()),
+                )
                 .on_click(cx.listener(move |app, _, _, cx| app.set_theme_family(f, cx)));
             family_cards = family_cards.child(card);
         }
@@ -9672,7 +10160,10 @@ impl LocalViewApp {
         } else if let Some(err) = &self.background_error {
             (format!("Could not load background: {err}"), pal().danger)
         } else if self.background_image.is_some() {
-            ("Background active â€” cached locally".to_string(), pal().muted)
+            (
+                "Background active â€” cached locally".to_string(),
+                pal().muted,
+            )
         } else if source.is_empty() {
             (
                 "No image â€” the library uses the flat theme colour".to_string(),
@@ -9827,14 +10318,22 @@ impl LocalViewApp {
             current_q
         };
         let options: [(&'static str, &'static str, &'static str); 7] = [
-            ("auto", "Auto", "Best stream quality for the viewer size (up to 1080p)"),
+            (
+                "auto",
+                "Auto",
+                "Best stream quality for the viewer size (up to 1080p)",
+            ),
             (
                 "original",
                 "Original",
                 "Download & play the full-resolution original (up to 8K); the DASH stream plays while it buffers",
             ),
             ("1080", "1080p", "Full HD Â· highest detail (stream)"),
-            ("720", "720p", "HD Â· balanced quality and data use (stream)"),
+            (
+                "720",
+                "720p",
+                "HD Â· balanced quality and data use (stream)",
+            ),
             ("480", "480p", "SD Â· saves data (stream)"),
             ("360", "360p", "Low bandwidth (stream)"),
             ("240", "240p", "Lowest bandwidth (stream)"),
@@ -9849,8 +10348,18 @@ impl LocalViewApp {
                 .rounded_lg()
                 .border_1()
                 .border_color(paint(if selected { pal().accent } else { pal().border }))
-                .bg(paint(if selected { pal().accent_dim } else { pal().surface_2 }))
-                .hover(|s| s.bg(paint(if selected { pal().accent_dim } else { pal().surface_3 })))
+                .bg(paint(if selected {
+                    pal().accent_dim
+                } else {
+                    pal().surface_2
+                }))
+                .hover(|s| {
+                    s.bg(paint(if selected {
+                        pal().accent_dim
+                    } else {
+                        pal().surface_3
+                    }))
+                })
                 .cursor_pointer()
                 .flex()
                 .items_center()
@@ -9864,7 +10373,11 @@ impl LocalViewApp {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(paint(if selected { pal().accent_text } else { pal().text }))
+                                .text_color(paint(if selected {
+                                    pal().accent_text
+                                } else {
+                                    pal().text
+                                }))
                                 .child(label),
                         )
                         .child(div().text_xs().text_color(paint(pal().muted)).child(desc)),
@@ -9872,9 +10385,7 @@ impl LocalViewApp {
                 .when(selected, |el| {
                     el.child(div().text_sm().text_color(paint(pal().accent)).child("âœ“"))
                 })
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.set_video_quality_pref(value, cx)
-                }));
+                .on_click(cx.listener(move |app, _, _, cx| app.set_video_quality_pref(value, cx)));
             list = list.child(row);
         }
 
@@ -10121,7 +10632,12 @@ impl LocalViewApp {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_sm().text_color(paint(pal().accent_light)).child("â–¤"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(paint(pal().accent_light))
+                        .child("â–¤"),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -10295,7 +10811,11 @@ impl LocalViewApp {
                 .rounded_lg()
                 .bg(paint(pal().surface_2))
                 .border_1()
-                .border_color(paint(if is_active { pal().accent } else { pal().border }))
+                .border_color(paint(if is_active {
+                    pal().accent
+                } else {
+                    pal().border
+                }))
                 .flex()
                 .items_center()
                 .gap_3()
@@ -10372,9 +10892,9 @@ impl LocalViewApp {
                             .text_color(paint(0xffffff))
                             .cursor_pointer()
                             .child("Switch")
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.switch_account(&e_switch, cx)
-                            })),
+                            .on_click(
+                                cx.listener(move |app, _, _, cx| app.switch_account(&e_switch, cx)),
+                            ),
                     )
                 })
                 .child(
@@ -10405,9 +10925,9 @@ impl LocalViewApp {
                         .text_color(paint(pal().danger))
                         .cursor_pointer()
                         .child("Remove")
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.remove_account(&e_remove, cx)
-                        })),
+                        .on_click(
+                            cx.listener(move |app, _, _, cx| app.remove_account(&e_remove, cx)),
+                        ),
                 );
             account_rows = account_rows.child(row);
         }
@@ -10548,10 +11068,24 @@ impl LocalViewApp {
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
-                    .bg(paint(if active { pal().accent_dim } else { pal().transparent }))
-                    .hover(|s| s.bg(paint(if active { pal().accent_dim } else { pal().surface_3 })))
+                    .bg(paint(if active {
+                        pal().accent_dim
+                    } else {
+                        pal().transparent
+                    }))
+                    .hover(|s| {
+                        s.bg(paint(if active {
+                            pal().accent_dim
+                        } else {
+                            pal().surface_3
+                        }))
+                    })
                     .text_sm()
-                    .text_color(paint(if active { pal().accent_text } else { pal().text_2 }))
+                    .text_color(paint(if active {
+                        pal().accent_text
+                    } else {
+                        pal().text_2
+                    }))
                     .child(
                         div()
                             .w(px(18.0))
@@ -10741,11 +11275,17 @@ impl LocalViewApp {
             .into_any_element();
 
         // ---- Step 2 content ----
-        let crumbs = ["Application", "Cookies", "accounts.google.com", "oauth_token"];
+        let crumbs = [
+            "Application",
+            "Cookies",
+            "accounts.google.com",
+            "oauth_token",
+        ];
         let mut crumb_row = div().flex().flex_wrap().items_center().gap_1();
         for (i, c) in crumbs.iter().enumerate() {
             if i > 0 {
-                crumb_row = crumb_row.child(div().text_xs().text_color(paint(pal().subtle)).child("â€º"));
+                crumb_row =
+                    crumb_row.child(div().text_xs().text_color(paint(pal().subtle)).child("â€º"));
             }
             let is_last = i == crumbs.len() - 1;
             crumb_row = crumb_row.child(
@@ -10753,11 +11293,23 @@ impl LocalViewApp {
                     .px_2()
                     .py_0p5()
                     .rounded_md()
-                    .bg(paint(if is_last { pal().accent_dim } else { pal().surface_2 }))
+                    .bg(paint(if is_last {
+                        pal().accent_dim
+                    } else {
+                        pal().surface_2
+                    }))
                     .border_1()
-                    .border_color(paint(if is_last { pal().accent_border } else { pal().border }))
+                    .border_color(paint(if is_last {
+                        pal().accent_border
+                    } else {
+                        pal().border
+                    }))
                     .text_xs()
-                    .text_color(paint(if is_last { pal().accent_light } else { pal().text }))
+                    .text_color(paint(if is_last {
+                        pal().accent_light
+                    } else {
+                        pal().text
+                    }))
                     .child(*c),
             );
         }
@@ -10869,9 +11421,9 @@ impl LocalViewApp {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(paint(pal().text))
                                 .child("Paste")
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    app.paste_token_from_clipboard(cx)
-                                })),
+                                .on_click(
+                                    cx.listener(|app, _, _, cx| app.paste_token_from_clipboard(cx)),
+                                ),
                         )
                     })
                     .when(!token_empty && !busy, |el| {
@@ -10967,7 +11519,12 @@ impl LocalViewApp {
                                     .text_color(paint(pal().danger_fg))
                                     .child("Could not add this account"),
                             )
-                            .child(div().text_xs().text_color(paint(pal().danger_fg2)).child(err)),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(paint(pal().danger_fg2))
+                                    .child(err),
+                            ),
                     )
                     .into_any_element()
             })
@@ -11319,56 +11876,52 @@ impl LocalViewApp {
                     } else {
                         pal().muted
                     }))
-                    .child(category.clone().unwrap_or_else(|| "No category".to_string())),
+                    .child(
+                        category
+                            .clone()
+                            .unwrap_or_else(|| "No category".to_string()),
+                    ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(CATEGORY_PRESETS.iter().enumerate().map(|(i, preset)| {
-                        let active = category
-                            .as_deref()
-                            .is_some_and(|c| c.eq_ignore_ascii_case(preset));
-                        let key_click = key.to_string();
-                        let preset_click = preset.to_string();
-                        let preset_label = preset.to_string();
-                        div()
-                            .id(("cat-preset", i))
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(paint(if active {
-                                pal().accent
+            .child(div().flex().flex_wrap().gap_1().children(
+                CATEGORY_PRESETS.iter().enumerate().map(|(i, preset)| {
+                    let active = category
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(preset));
+                    let key_click = key.to_string();
+                    let preset_click = preset.to_string();
+                    let preset_label = preset.to_string();
+                    div()
+                        .id(("cat-preset", i))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(paint(if active { pal().accent } else { pal().border }))
+                        .bg(paint(if active {
+                            pal().accent_dim
+                        } else {
+                            pal().surface_2
+                        }))
+                        .hover(|s| {
+                            s.bg(paint(if active {
+                                pal().accent_soft
                             } else {
-                                pal().border
+                                pal().surface_3
                             }))
-                            .bg(paint(if active {
-                                pal().accent_dim
-                            } else {
-                                pal().surface_2
-                            }))
-                            .hover(|s| {
-                                s.bg(paint(if active {
-                                    pal().accent_soft
-                                } else {
-                                    pal().surface_3
-                                }))
-                            })
-                            .text_xs()
-                            .text_color(paint(if active {
-                                pal().accent_text
-                            } else {
-                                pal().text_2
-                            }))
-                            .cursor_pointer()
-                            .child(preset_label)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.set_item_category(&key_click, Some(preset_click.clone()), cx);
-                            }))
-                    })),
-            )
+                        })
+                        .text_xs()
+                        .text_color(paint(if active {
+                            pal().accent_text
+                        } else {
+                            pal().text_2
+                        }))
+                        .cursor_pointer()
+                        .child(preset_label)
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.set_item_category(&key_click, Some(preset_click.clone()), cx);
+                        }))
+                }),
+            ))
             .when(editing_cat, |el| {
                 el.child(
                     div()
@@ -11446,53 +11999,50 @@ impl LocalViewApp {
                 )
             });
 
-        let tags_block = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
+        let tags_block =
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(paint(pal().muted))
+                                .child("YOUR TAGS"),
+                        )
+                        .child(
+                            div()
+                                .id("label-tags-edit")
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .hover(|s| s.bg(paint(pal().surface_3)))
+                                .text_xs()
+                                .text_color(paint(pal().accent))
+                                .cursor_pointer()
+                                .child("âœŽ Edit")
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.start_edit_labels(LabelKind::Tags, window, cx)
+                                })),
+                        ),
+                )
+                .when(tags.is_empty() && !editing_tags, |el| {
+                    el.child(
                         div()
                             .text_xs()
                             .text_color(paint(pal().muted))
-                            .child("YOUR TAGS"),
+                            .child("No custom tags yet"),
                     )
-                    .child(
-                        div()
-                            .id("label-tags-edit")
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .hover(|s| s.bg(paint(pal().surface_3)))
-                            .text_xs()
-                            .text_color(paint(pal().accent))
-                            .cursor_pointer()
-                            .child("âœŽ Edit")
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.start_edit_labels(LabelKind::Tags, window, cx)
-                            })),
-                    ),
-            )
-            .when(tags.is_empty() && !editing_tags, |el| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(paint(pal().muted))
-                        .child("No custom tags yet"),
-                )
-            })
-            .when(!tags.is_empty(), |el| {
-                let all_tags = tags.clone();
-                el.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .children(tags.iter().enumerate().map(|(i, tag)| {
+                })
+                .when(!tags.is_empty(), |el| {
+                    let all_tags = tags.clone();
+                    el.child(div().flex().flex_wrap().gap_1().children(
+                        tags.iter().enumerate().map(|(i, tag)| {
                             let key_click = key.to_string();
                             let tag_remove = tag.clone();
                             let all_tags = all_tags.clone();
@@ -11517,85 +12067,87 @@ impl LocalViewApp {
                                         .collect();
                                     app.set_item_tags(&key_click, remaining, cx);
                                 }))
-                        })),
-                )
-            })
-            .when(editing_tags, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .id("label-tags-input")
-                                .track_focus(&self.label_focus)
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(paint(pal().surface_2))
-                                .border_1()
-                                .border_color(paint(pal().accent))
-                                .min_h(px(34.0))
-                                .text_sm()
-                                .text_color(paint(pal().text))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|app, _, window, cx| {
-                                        app.label_focus.focus(window, cx);
-                                        cx.notify();
-                                    }),
-                                )
-                                .on_key_down(cx.listener(Self::handle_label_key))
-                                .when(draft.is_empty(), |el2| {
-                                    el2.child(
-                                        div()
-                                            .text_color(paint(pal().muted))
-                                            .child("tag1, tag2, â€¦ then Enter"),
+                        }),
+                    ))
+                })
+                .when(editing_tags, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("label-tags-input")
+                                    .track_focus(&self.label_focus)
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(paint(pal().surface_2))
+                                    .border_1()
+                                    .border_color(paint(pal().accent))
+                                    .min_h(px(34.0))
+                                    .text_sm()
+                                    .text_color(paint(pal().text))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|app, _, window, cx| {
+                                            app.label_focus.focus(window, cx);
+                                            cx.notify();
+                                        }),
                                     )
-                                })
-                                .when(!draft.is_empty(), |el2| el2.child(format!("{draft}â–"))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .id("label-tags-save")
-                                        .px_3()
-                                        .py_1p5()
-                                        .rounded_md()
-                                        .bg(paint(pal().accent))
-                                        .hover(|s| s.bg(paint(pal().accent_hover)))
-                                        .text_xs()
-                                        .text_color(paint(0xffffff))
-                                        .cursor_pointer()
-                                        .child("Save tags")
-                                        .on_click(cx.listener(|app, _, window, cx| {
-                                            app.save_label_edit(window, cx)
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id("label-tags-cancel")
-                                        .px_3()
-                                        .py_1p5()
-                                        .rounded_md()
-                                        .bg(paint(pal().surface_2))
-                                        .hover(|s| s.bg(paint(pal().surface_3)))
-                                        .text_xs()
-                                        .text_color(paint(pal().text))
-                                        .cursor_pointer()
-                                        .child("Cancel")
-                                        .on_click(cx.listener(|app, _, window, cx| {
-                                            app.cancel_edit_labels(window, cx)
-                                        })),
-                                ),
-                        ),
-                )
-            });
+                                    .on_key_down(cx.listener(Self::handle_label_key))
+                                    .when(draft.is_empty(), |el2| {
+                                        el2.child(
+                                            div()
+                                                .text_color(paint(pal().muted))
+                                                .child("tag1, tag2, â€¦ then Enter"),
+                                        )
+                                    })
+                                    .when(!draft.is_empty(), |el2| {
+                                        el2.child(format!("{draft}â–"))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("label-tags-save")
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded_md()
+                                            .bg(paint(pal().accent))
+                                            .hover(|s| s.bg(paint(pal().accent_hover)))
+                                            .text_xs()
+                                            .text_color(paint(0xffffff))
+                                            .cursor_pointer()
+                                            .child("Save tags")
+                                            .on_click(cx.listener(|app, _, window, cx| {
+                                                app.save_label_edit(window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("label-tags-cancel")
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded_md()
+                                            .bg(paint(pal().surface_2))
+                                            .hover(|s| s.bg(paint(pal().surface_3)))
+                                            .text_xs()
+                                            .text_color(paint(pal().text))
+                                            .cursor_pointer()
+                                            .child("Cancel")
+                                            .on_click(cx.listener(|app, _, window, cx| {
+                                                app.cancel_edit_labels(window, cx)
+                                            })),
+                                    ),
+                            ),
+                    )
+                });
 
         div()
             .flex()
@@ -11643,10 +12195,9 @@ impl LocalViewApp {
             })
             .child(tags_block)
             .child(
-                div()
-                    .text_xs()
-                    .text_color(paint(pal().hint))
-                    .child("Auto: resolution + repeated filename words Â· custom tags saved locally"),
+                div().text_xs().text_color(paint(pal().hint)).child(
+                    "Auto: resolution + repeated filename words Â· custom tags saved locally",
+                ),
             )
             .into_any_element()
     }
@@ -11668,10 +12219,10 @@ impl LocalViewApp {
             if g.width > 0 && g.height > 0 {
                 parts.push(format!("{} Ã— {}", g.width, g.height));
             }
-            if g.is_video {
-                if let Some(dur) = g.video_duration_ms.filter(|d| *d > 0) {
-                    parts.push(format_duration(dur));
-                }
+            if g.is_video
+                && let Some(dur) = g.video_duration_ms.filter(|d| *d > 0)
+            {
+                parts.push(format_duration(dur));
             }
             parts.join(" Â· ")
         };
@@ -12109,7 +12660,11 @@ impl LocalViewApp {
                     "DETAILS",
                     format!(
                         "{} Â· {}",
-                        if m.kind == MediaKind::Video { "Video" } else { "Photo" },
+                        if m.kind == MediaKind::Video {
+                            "Video"
+                        } else {
+                            "Photo"
+                        },
                         if m.width.is_some() && m.height.is_some() {
                             format!("{} Ã— {}", m.width.unwrap_or(0), m.height.unwrap_or(0))
                         } else {
@@ -12117,7 +12672,7 @@ impl LocalViewApp {
                         }
                     ),
                 ))
-                .child(detail_row("SIZE", format_bytes(m.size as u64)))
+                .child(detail_row("SIZE", format_bytes(m.size)))
                 .child(detail_row("PATH", m.path.display().to_string()))
                 .child(div().h(px(1.0)).bg(paint(pal().border)))
                 .child(self.render_labels_section(&local_item_key(&m.path), v, cx));
@@ -12186,7 +12741,11 @@ impl LocalViewApp {
                     .items_center()
                     .gap_3()
                     .text_sm()
-                    .text_color(paint(if is_loading { pal().muted } else { pal().danger }))
+                    .text_color(paint(if is_loading {
+                        pal().muted
+                    } else {
+                        pal().danger
+                    }))
                     .child(if is_loading {
                         err.clone()
                     } else {
@@ -12262,7 +12821,11 @@ impl LocalViewApp {
                 .items_center()
                 .gap_3()
                 .text_sm()
-                .text_color(paint(if is_loading { pal().muted } else { pal().danger }))
+                .text_color(paint(if is_loading {
+                    pal().muted
+                } else {
+                    pal().danger
+                }))
                 .child(if is_loading {
                     err.clone()
                 } else {
@@ -12342,12 +12905,7 @@ impl LocalViewApp {
 
         let info_card: Option<AnyElement> = if show_info {
             if let Some(g) = wall_item.as_cloud() {
-                Some(self.render_cloud_info_card(
-                    g,
-                    wall_item.cloud_account().unwrap_or(""),
-                    v,
-                    cx,
-                ))
+                Some(self.render_cloud_info_card(g, wall_item.cloud_account().unwrap_or(""), v, cx))
             } else {
                 Some(self.render_local_info_card(wall_item.as_local(), &file_name, v, cx))
             }
@@ -12390,10 +12948,8 @@ impl LocalViewApp {
                 None
             }
         });
-        let cloud_extra: Option<(u32, u32, u64)> = wall_item
-            .as_cloud()
-            .filter(|g| g.is_video)
-            .and_then(|g| {
+        let cloud_extra: Option<(u32, u32, u64)> =
+            wall_item.as_cloud().filter(|g| g.is_video).and_then(|g| {
                 let max_variant_edge = qualities
                     .iter()
                     .map(|q| q.width.max(q.height))
@@ -12420,10 +12976,7 @@ impl LocalViewApp {
             } else {
                 match actual_height {
                     Some(h) => format!("Quality Â· {h}p â–¾"),
-                    None => format!(
-                        "Quality Â· {}p â–¾",
-                        pref_height.unwrap_or(auto_height)
-                    ),
+                    None => format!("Quality Â· {}p â–¾", pref_height.unwrap_or(auto_height)),
                 }
             };
             Some(
@@ -12638,7 +13191,10 @@ impl LocalViewApp {
                             format_bytes(t),
                             container_note,
                         ),
-                        _ => format!("{}Ã—{} Â· downloading originalâ€¦{}", ow, oh, container_note),
+                        _ => format!(
+                            "{}Ã—{} Â· downloading originalâ€¦{}",
+                            ow, oh, container_note
+                        ),
                     }
                 } else if download_done {
                     format!(
@@ -12784,7 +13340,12 @@ impl LocalViewApp {
                                     .text_color(paint(pal().muted))
                                     .child("VIDEO QUALITY"),
                             )
-                            .child(div().text_xs().text_color(paint(pal().muted)).child(now_label)),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(paint(pal().muted))
+                                    .child(now_label),
+                            ),
                     )
                     .child(rows)
                     .into_any_element(),
@@ -12879,7 +13440,7 @@ impl LocalViewApp {
                     .when(is_video && has_video_session, |el| {
                         el.cursor_pointer().on_mouse_down(
                             MouseButton::Left,
-cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
+                            cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                 app.note_controls_activity(cx);
                                 if ev.click_count >= 2 {
                                     app.toggle_fullscreen(window, cx);
@@ -13095,12 +13656,24 @@ cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                             .px_3()
                             .py_1p5()
                             .rounded_full()
-                            .bg(paint(if show_info { pal().accent_dim } else { pal().surface_2 }))
+                            .bg(paint(if show_info {
+                                pal().accent_dim
+                            } else {
+                                pal().surface_2
+                            }))
                             .border_1()
-                            .border_color(paint(if show_info { pal().accent } else { pal().border }))
+                            .border_color(paint(if show_info {
+                                pal().accent
+                            } else {
+                                pal().border
+                            }))
                             .hover(|s| s.bg(paint(pal().surface_3)))
                             .text_xs()
-                            .text_color(paint(if show_info { pal().accent_text } else { pal().text }))
+                            .text_color(paint(if show_info {
+                                pal().accent_text
+                            } else {
+                                pal().text
+                            }))
                             .cursor_pointer()
                             .child("â“˜ Info")
                             .on_click(cx.listener(|app, _, _, cx| app.toggle_info(cx))),
@@ -13174,9 +13747,9 @@ cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                     .text_color(paint(pal().text))
                                     .cursor_pointer()
                                     .child("âˆ’10s")
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        app.seek_video_by(-10_000, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|app, _, _, cx| app.seek_video_by(-10_000, cx)),
+                                    ),
                             )
                             .child(
                                 div()
@@ -13190,8 +13763,14 @@ cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(paint(0xffffff))
                                     .cursor_pointer()
-                                    .child(if playing { "â¸ Pause" } else { "â–¶ Play" })
-                                    .on_click(cx.listener(|app, _, _, cx| app.toggle_play_pause(cx))),
+                                    .child(if playing {
+                                        "â¸ Pause"
+                                    } else {
+                                        "â–¶ Play"
+                                    })
+                                    .on_click(
+                                        cx.listener(|app, _, _, cx| app.toggle_play_pause(cx)),
+                                    ),
                             )
                             .child(
                                 div()
@@ -13204,9 +13783,9 @@ cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                     .text_color(paint(pal().text))
                                     .cursor_pointer()
                                     .child("+10s")
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        app.seek_video_by(10_000, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|app, _, _, cx| app.seek_video_by(10_000, cx)),
+                                    ),
                             )
                             .child(
                                 div()
@@ -13216,13 +13795,7 @@ cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                     .child(format!("{pos_label} / {dur_label}")),
                             )
                         })
-                        .child(
-                            div()
-                                .w(px(1.0))
-                                .h(px(18.0))
-                                .mx_1()
-                                .bg(paint(pal().border)),
-                        )
+                        .child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(paint(pal().border)))
                         .when(is_video && has_video_session, |el| {
                             el.child(
                                 div()
@@ -13234,7 +13807,11 @@ cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                     .text_xs()
                                     .text_color(paint(pal().text))
                                     .cursor_pointer()
-                                    .child(if video_volume > 0.0 { "ðŸ”Š" } else { "ðŸ”‡" })
+                                    .child(if video_volume > 0.0 {
+                                        "ðŸ”Š"
+                                    } else {
+                                        "ðŸ”‡"
+                                    })
                                     .on_click(cx.listener(|app, _, _, cx| app.toggle_mute(cx))),
                             )
                             .child(
@@ -13248,9 +13825,9 @@ cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                     .text_color(paint(pal().muted))
                                     .cursor_pointer()
                                     .child("âˆ’")
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        app.adjust_volume(-0.05, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|app, _, _, cx| app.adjust_volume(-0.05, cx)),
+                                    ),
                             )
                             .child(
                                 div()
@@ -13272,9 +13849,9 @@ cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                     .text_color(paint(pal().muted))
                                     .cursor_pointer()
                                     .child("+")
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        app.adjust_volume(0.05, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|app, _, _, cx| app.adjust_volume(0.05, cx)),
+                                    ),
                             )
                         })
                         .when(is_video, |el| {
@@ -13300,9 +13877,9 @@ cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                     } else {
                                         "CC +"
                                     })
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        app.toggle_subtitles(cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|app, _, _, cx| app.toggle_subtitles(cx)),
+                                    ),
                             )
                             .child(
                                 div()
@@ -13312,12 +13889,16 @@ cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                     .rounded_full()
                                     .hover(|s| s.bg(paint(pal().surface_3)))
                                     .text_xs()
-                                    .text_color(paint(if has_vlc { pal().text } else { pal().muted }))
+                                    .text_color(paint(if has_vlc {
+                                        pal().text
+                                    } else {
+                                        pal().muted
+                                    }))
                                     .cursor_pointer()
                                     .child("VLC  (V)")
-                                    .on_click(cx.listener(|app, _, _, cx| {
-                                        app.open_current_in_vlc(cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|app, _, _, cx| app.open_current_in_vlc(cx)),
+                                    ),
                             )
                         })
                         .child(
@@ -13345,38 +13926,40 @@ cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                 .relative()
                 .bg(paint(pal().viewer_bg))
                 .overflow_hidden()
-                .on_mouse_move(cx.listener(move |app, ev: &gpui::MouseMoveEvent, _window, cx| {
-                    app.note_controls_activity(cx);
-                    let Some(v) = app.viewer.as_ref() else { return };
-                    if !v.seek_dragging {
-                        return;
-                    }
-                    // Dragging: update the thumb/position label continuously,
-                    // but throttle seek commands (each one re-seeks the decoder)
-                    // to every ~700 ms; mouse-up sends the final exact target.
-                    if ev.pressed_button != Some(MouseButton::Left) {
-                        if let Some(v) = app.viewer.as_mut() {
-                            v.seek_dragging = false;
-                            v.seek_drag_sent_ms = None;
+                .on_mouse_move(
+                    cx.listener(move |app, ev: &gpui::MouseMoveEvent, _window, cx| {
+                        app.note_controls_activity(cx);
+                        let Some(v) = app.viewer.as_ref() else { return };
+                        if !v.seek_dragging {
+                            return;
                         }
-                        return;
-                    }
-                    let frac = ((f32::from(ev.position.x) - 32.0) / seek_track_w.max(1.0))
-                        .clamp(0.0, 1.0);
-                    let mut pos = (frac * v.video_duration_ms as f32) as u64;
-                    if let Some(limit) = Self::buffered_seek_limit(v) {
-                        pos = pos.min(limit);
-                    }
-                    let should_send = v
-                        .seek_drag_sent_ms
-                        .map_or(true, |last| last.abs_diff(pos) >= 700);
-                    if should_send {
-                        app.seek_bar_to_window_x(f32::from(ev.position.x), seek_track_w, cx);
-                    } else if let Some(v) = app.viewer.as_mut() {
-                        v.video_pos_ms = pos;
-                        cx.notify();
-                    }
-                }))
+                        // Dragging: update the thumb/position label continuously,
+                        // but throttle seek commands (each one re-seeks the decoder)
+                        // to every ~700 ms; mouse-up sends the final exact target.
+                        if ev.pressed_button != Some(MouseButton::Left) {
+                            if let Some(v) = app.viewer.as_mut() {
+                                v.seek_dragging = false;
+                                v.seek_drag_sent_ms = None;
+                            }
+                            return;
+                        }
+                        let frac = ((f32::from(ev.position.x) - 32.0) / seek_track_w.max(1.0))
+                            .clamp(0.0, 1.0);
+                        let mut pos = (frac * v.video_duration_ms as f32) as u64;
+                        if let Some(limit) = Self::buffered_seek_limit(v) {
+                            pos = pos.min(limit);
+                        }
+                        let should_send = v
+                            .seek_drag_sent_ms
+                            .is_none_or(|last| last.abs_diff(pos) >= 700);
+                        if should_send {
+                            app.seek_bar_to_window_x(f32::from(ev.position.x), seek_track_w, cx);
+                        } else if let Some(v) = app.viewer.as_mut() {
+                            v.video_pos_ms = pos;
+                            cx.notify();
+                        }
+                    }),
+                )
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |app, ev: &gpui::MouseUpEvent, _window, cx| {
@@ -13624,18 +14207,24 @@ mod tests {
         assert!(plain.matches(&w, "trip"));
         assert!(!plain.matches(&w, "london"));
 
-        let mut loc = ViewFilter::default();
-        loc.has_location = true;
+        let loc = ViewFilter {
+            has_location: true,
+            ..Default::default()
+        };
         assert!(loc.matches(&w, ""));
         assert!(!loc.matches(&photo, ""));
 
-        let mut cap = ViewFilter::default();
-        cap.has_caption = true;
+        let cap = ViewFilter {
+            has_caption: true,
+            ..Default::default()
+        };
         assert!(cap.matches(&w, ""));
         assert!(!cap.matches(&photo, ""));
 
-        let mut shared = ViewFilter::default();
-        shared.shared_only = true;
+        let shared = ViewFilter {
+            shared_only: true,
+            ..Default::default()
+        };
         assert!(!shared.matches(&w, ""));
     }
 
@@ -13643,7 +14232,11 @@ mod tests {
     fn tag_input_parsing_and_category_normalising() {
         assert_eq!(
             parse_tags_input("  #Vacation , family;; vacation,   , Road Trip  "),
-            vec!["Vacation".to_string(), "family".to_string(), "Road Trip".to_string()]
+            vec![
+                "Vacation".to_string(),
+                "family".to_string(),
+                "Road Trip".to_string()
+            ]
         );
         assert!(parse_tags_input("   ,, ;; ").is_empty());
         assert_eq!(parse_tags_input("multi\nline").len(), 2);
@@ -13684,7 +14277,7 @@ mod tests {
         };
         let w = WallItem::Cloud {
             account: "a@example.com".into(),
-            item: item,
+            item,
         };
         let tags = vec!["Beach".to_string(), "Family".to_string()];
         let cat = Some("Travel".to_string());
@@ -13705,11 +14298,11 @@ mod tests {
         assert!(f.matches_with_labels(&w, "travel", &tags, cat.as_deref()));
         assert!(!f.matches_with_labels(&w, "sunset", &tags, cat.as_deref()));
         // Item key helpers.
+        assert_eq!(wall_item_key(&w), "cloud:a@example.com:dd1");
         assert_eq!(
-            wall_item_key(&w),
-            "cloud:a@example.com:dd1"
+            local_item_key(Path::new("C:\\x\\a.jpg")),
+            "local:C:\\x\\a.jpg"
         );
-        assert_eq!(local_item_key(Path::new("C:\\x\\a.jpg")), "local:C:\\x\\a.jpg");
     }
 
     #[test]
@@ -13728,9 +14321,7 @@ mod tests {
             vec!["zebra".to_string()]
         );
 
-        let mk = |key: &str, name: &str, w: u32, h: u32| {
-            (key.to_string(), name.to_string(), w, h)
-        };
+        let mk = |key: &str, name: &str, w: u32, h: u32| (key.to_string(), name.to_string(), w, h);
         let entries = vec![
             mk("k1", "Vacation Video One.mp4", 1920, 1080),
             mk("k2", "Vacation Video Two.mp4", 1280, 720),
@@ -13778,7 +14369,10 @@ mod tests {
             assert!(!dir.join(name).exists(), "{name} should be removed");
         }
         assert!(dir.join(&live_name).exists(), "live-owned file must stay");
-        assert!(dir.join("unrelated.txt").exists(), "unrelated file must stay");
+        assert!(
+            dir.join("unrelated.txt").exists(),
+            "unrelated file must stay"
+        );
         let _ = std::fs::remove_dir_all(&dir);
         assert!(temp_owner_pid("lv_stream_123_0.mp4").is_some());
         assert!(temp_owner_pid(".gphotos_download_123_0_abcd.part").is_some());
@@ -13809,7 +14403,10 @@ mod tests {
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
             .collect();
-        assert!(leftovers.is_empty(), "temporary .part files must be removed");
+        assert!(
+            leftovers.is_empty(),
+            "temporary .part files must be removed"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -13825,7 +14422,7 @@ mod tests {
         assert_eq!(ViewMode::from_key("medium"), ViewMode::Medium);
         assert_eq!(ViewMode::default(), ViewMode::Details);
         assert_eq!(ViewMode::from_key("XL"), ViewMode::ExtraLarge);
-        assert!(ViewMode::Details.is_grid() == false);
+        assert!(!ViewMode::Details.is_grid());
         assert!(ViewMode::Small.is_grid());
         assert!(ViewMode::ExtraLarge.target_row_height() > ViewMode::Small.target_row_height());
     }
@@ -13867,10 +14464,8 @@ mod tests {
 
     #[test]
     fn inspect_original_container_detects_playable_containers() {
-        let dir = std::env::temp_dir().join(format!(
-            "lv_app_container_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("lv_app_container_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -13899,7 +14494,10 @@ mod tests {
         slow.extend_from_slice(&[0u8; 16]);
         let p = dir.join("slow.mp4");
         std::fs::write(&p, &slow).unwrap();
-        assert_eq!(inspect_original_container(&p).0, OriginalContainer::Mp4Slowstart);
+        assert_eq!(
+            inspect_original_container(&p).0,
+            OriginalContainer::Mp4Slowstart
+        );
 
         // Matroska EBML magic.
         let p = dir.join("x.mkv");

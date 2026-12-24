@@ -513,10 +513,18 @@ impl ThemeFamily {
 
     pub fn description(self) -> &'static str {
         match self {
-            ThemeFamily::Minimal => "Flat, quiet surfaces with one calm accent — no background effects.",
-            ThemeFamily::Midnight => "Calm deep navy with electric blue accents — the classic palette.",
-            ThemeFamily::MacOs => "Neutral Apple system greys with vibrant system blue and rounded controls.",
-            ThemeFamily::Nord => "Arctic, muted blue-greys with snow-white text — easy on the eyes.",
+            ThemeFamily::Minimal => {
+                "Flat, quiet surfaces with one calm accent — no background effects."
+            }
+            ThemeFamily::Midnight => {
+                "Calm deep navy with electric blue accents — the classic palette."
+            }
+            ThemeFamily::MacOs => {
+                "Neutral Apple system greys with vibrant system blue and rounded controls."
+            }
+            ThemeFamily::Nord => {
+                "Arctic, muted blue-greys with snow-white text — easy on the eyes."
+            }
         }
     }
 

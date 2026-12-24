@@ -16,7 +16,7 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
+use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -93,9 +93,8 @@ fn read_key(data_dir: &Path) -> Result<Option<[u8; KEY_LEN]>> {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
-            return Err(e).with_context(|| {
-                format!("failed to read credential key {}", path.display())
-            });
+            return Err(e)
+                .with_context(|| format!("failed to read credential key {}", path.display()));
         }
     };
     let raw = platform_unprotect(&stored).context("failed to unprotect credential key")?;
@@ -150,8 +149,7 @@ fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
     }
 
     let mut key = [0u8; KEY_LEN];
-    getrandom::fill(&mut key)
-        .map_err(|e| anyhow!("failed to generate credential key: {e:?}"))?;
+    getrandom::fill(&mut key).map_err(|e| anyhow!("failed to generate credential key: {e:?}"))?;
     let stored = platform_protect(&key).context("failed to protect credential key")?;
 
     let path = key_path(data_dir);
@@ -234,7 +232,8 @@ fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
         // If our hard link won, return our generated key; if another process
         // won the race, read_key currently holds the other key, so verify:
         // our key is only correct when the published file decrypts to it.
-        let published = read_key(data_dir)?.ok_or_else(|| anyhow!("credential encryption key is missing"))?;
+        let published =
+            read_key(data_dir)?.ok_or_else(|| anyhow!("credential encryption key is missing"))?;
         if published == key {
             return Ok(key);
         }
@@ -373,7 +372,10 @@ mod tests {
         std::fs::write(&stale, b"old").unwrap();
         std::fs::write(&fresh, b"new").unwrap();
         let old_time = SystemTime::now() - Duration::from_secs(2 * 3600);
-        let f = std::fs::OpenOptions::new().write(true).open(&stale).unwrap();
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stale)
+            .unwrap();
         f.set_modified(old_time).unwrap();
         drop(f);
         cleanup_stale_key_temps(dir.path());

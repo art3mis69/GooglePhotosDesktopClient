@@ -5,7 +5,7 @@
 
 use lv_core::{AppSettings, LibraryDb};
 use lv_google::mobile_client::MobileClient;
-use lv_google::{GphotosClient, GpItem, OauthTokenClient};
+use lv_google::{GpItem, GphotosClient, OauthTokenClient};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -271,7 +271,7 @@ fn load_rows(
                 name: m.file_name(),
                 width: m.width.unwrap_or(0),
                 height: m.height.unwrap_or(0),
-                size_bytes: m.size as u64,
+                size_bytes: m.size,
                 timestamp: m.display_date,
                 duration_ms: None,
                 media_key: None,
@@ -341,7 +341,10 @@ fn print_rows(rows: &[Row], json: bool) {
             "count": rows.len(),
             "items": rows.iter().map(Row::to_json).collect::<Vec<_>>(),
         });
-        println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        );
         return;
     }
     for r in rows {
@@ -401,10 +404,9 @@ fn cmd_list(args: &[String]) -> anyhow::Result<()> {
 
 fn cmd_search(args: &[String]) -> anyhow::Result<()> {
     let (opts, pos) = parse_common(args)?;
-    let query = pos
-        .first()
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("usage: search <QUERY> [--local|--cloud|--all] [--limit N] [--json]"))?;
+    let query = pos.first().cloned().ok_or_else(|| {
+        anyhow::anyhow!("usage: search <QUERY> [--local|--cloud|--all] [--limit N] [--json]")
+    })?;
     let q = query.to_lowercase();
     let data_dir = AppSettings::default_data_dir();
     let settings = AppSettings::load(&data_dir);
@@ -434,8 +436,9 @@ fn cmd_albums(args: &[String]) -> anyhow::Result<()> {
     let (opts, _) = parse_common(args)?;
     let data_dir = AppSettings::default_data_dir();
     let settings = AppSettings::load(&data_dir);
-    let mut client = load_clients(&settings)
-        .ok_or_else(|| anyhow::anyhow!("no Google Photos account configured (Settings → Accounts)"))?;
+    let mut client = load_clients(&settings).ok_or_else(|| {
+        anyhow::anyhow!("no Google Photos account configured (Settings → Accounts)")
+    })?;
     let albums = client.list_albums()?;
     if opts.json {
         let value = json!({
@@ -448,7 +451,10 @@ fn cmd_albums(args: &[String]) -> anyhow::Result<()> {
                 "is_shared": a.is_shared,
             })).collect::<Vec<_>>(),
         });
-        println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        );
     } else {
         for a in &albums {
             println!("{}\t{}\t{}", a.item_count, a.title, a.media_key);
@@ -515,8 +521,9 @@ fn cmd_download(args: &[String]) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("usage: download <MEDIA_KEY> [DEST_DIR] [--json]"))?;
     let data_dir = AppSettings::default_data_dir();
     let settings = AppSettings::load(&data_dir);
-    let mut client = load_clients(&settings)
-        .ok_or_else(|| anyhow::anyhow!("no Google Photos account configured (Settings → Accounts)"))?;
+    let mut client = load_clients(&settings).ok_or_else(|| {
+        anyhow::anyhow!("no Google Photos account configured (Settings → Accounts)")
+    })?;
     let items = client.list_all()?;
     let item = items
         .into_iter()
@@ -528,17 +535,17 @@ fn cmd_download(args: &[String]) -> anyhow::Result<()> {
         .unwrap_or_else(|| settings.resolved_downloads_dir());
     std::fs::create_dir_all(&dest_dir)?;
     let mut name = sanitize_filename(&item.display_name());
-    if !name.contains('.') {
-        if let Some(ext) = item.extension() {
-            let ext: String = ext
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .take(8)
-                .collect();
-            if !ext.is_empty() {
-                name.push('.');
-                name.push_str(&ext);
-            }
+    if !name.contains('.')
+        && let Some(ext) = item.extension()
+    {
+        let ext: String = ext
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(8)
+            .collect();
+        if !ext.is_empty() {
+            name.push('.');
+            name.push_str(&ext);
         }
     }
     let dest = unique_path(&dest_dir, &name);

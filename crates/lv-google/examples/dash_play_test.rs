@@ -3,15 +3,19 @@
 //!
 //! Usage: cargo run -p lv-google --release --example dash_play_test -- <auth-file> <needle> [height] [seconds]
 
-use lv_google::stream_proxy::{auto_pick_height, dash_video_variants, measure_network_mbps, StreamProxy};
 use lv_google::GphotosClient;
+use lv_google::stream_proxy::{
+    StreamProxy, auto_pick_height, dash_video_variants, measure_network_mbps,
+};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    let cred = args.next().expect("usage: dash_play_test <auth> <needle> [height] [seconds]");
+    let cred = args
+        .next()
+        .expect("usage: dash_play_test <auth> <needle> [height] [seconds]");
     let needle = args.next().unwrap_or_default().to_lowercase();
     let height: u32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     let secs: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(16);
@@ -51,7 +55,11 @@ fn main() -> anyhow::Result<()> {
     );
     let t0 = Instant::now();
     let manifest = client.get_dash_manifest(&item.media_key)?;
-    println!("manifest {} bytes in {:.2}s", manifest.len(), t0.elapsed().as_secs_f32());
+    println!(
+        "manifest {} bytes in {:.2}s",
+        manifest.len(),
+        t0.elapsed().as_secs_f32()
+    );
     if let Some(p) = std::env::var_os("LV_DASH_SAVE_MANIFEST") {
         let _ = std::fs::write(p, &manifest);
     }
@@ -60,7 +68,12 @@ fn main() -> anyhow::Result<()> {
         let t = Instant::now();
         let speed = measure_network_mbps(&manifest);
         let h = auto_pick_height(&variants, speed, 1080);
-        println!("measure {:?} in {:.2}s -> pick {}", speed, t.elapsed().as_secs_f32(), h);
+        println!(
+            "measure {:?} in {:.2}s -> pick {}",
+            speed,
+            t.elapsed().as_secs_f32(),
+            h
+        );
         h
     } else {
         height
@@ -147,16 +160,18 @@ fn main() -> anyhow::Result<()> {
             }
             Err(_) => break,
         }
-        while next_seek < seeks.len()
-            && start.elapsed() > Duration::from_secs(seeks[next_seek].0)
-        {
+        while next_seek < seeks.len() && start.elapsed() > Duration::from_secs(seeks[next_seek].0) {
             let (_, pos_ms) = seeks[next_seek];
             next_seek += 1;
             let _ = writeln!(stdin, "{{\"cmd\":\"seek\",\"position_ms\":{pos_ms}}}");
             let _ = stdin.flush();
-            println!("[{:5.2}s] seek -> {pos_ms}ms", start.elapsed().as_secs_f32());
+            println!(
+                "[{:5.2}s] seek -> {pos_ms}ms",
+                start.elapsed().as_secs_f32()
+            );
         }
-        static LAST_TICK: std::sync::OnceLock<std::sync::Mutex<Instant>> = std::sync::OnceLock::new();
+        static LAST_TICK: std::sync::OnceLock<std::sync::Mutex<Instant>> =
+            std::sync::OnceLock::new();
         let m = LAST_TICK.get_or_init(|| std::sync::Mutex::new(Instant::now()));
         let mut last = m.lock().unwrap();
         if last.elapsed() >= Duration::from_secs(3) {

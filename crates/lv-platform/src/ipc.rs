@@ -43,4 +43,3 @@ pub const MAX_FRAME_WIDTH: u32 = 3840;
 pub const MAX_FRAME_HEIGHT: u32 = 2160;
 pub const MAX_FRAME_BYTES: usize = (MAX_FRAME_WIDTH as usize) * (MAX_FRAME_HEIGHT as usize) * 4;
 pub const SHM_TOTAL_BYTES: usize = SHM_HEADER_SIZE + MAX_FRAME_BYTES;
-

@@ -1,7 +1,6 @@
 use lv_core::{
-    BAND_HEIGHT, LibraryDb, MAX_ASPECT, MIN_ASPECT, MediaItem, MediaKind,
-    compute_wall_layout, is_supported_media,
-    media::ScannedFile, visible_band_range,
+    BAND_HEIGHT, LibraryDb, MAX_ASPECT, MIN_ASPECT, MediaItem, MediaKind, compute_wall_layout,
+    is_supported_media, media::ScannedFile, visible_band_range,
 };
 use std::path::PathBuf;
 
@@ -108,8 +107,14 @@ fn masonry_clamps_extreme_aspects_and_groups_by_month() {
     let t2 = &layout.tiles[1];
     let ar1 = t1.width / t1.height;
     let ar2 = t2.width / t2.height;
-    assert!((ar1 - MIN_ASPECT).abs() < 0.01, "expected MIN_ASPECT, got {ar1}");
-    assert!((ar2 - MAX_ASPECT).abs() < 0.01, "expected MAX_ASPECT, got {ar2}");
+    assert!(
+        (ar1 - MIN_ASPECT).abs() < 0.01,
+        "expected MIN_ASPECT, got {ar1}"
+    );
+    assert!(
+        (ar2 - MAX_ASPECT).abs() < 0.01,
+        "expected MAX_ASPECT, got {ar2}"
+    );
 
     // Band culling should return only intersecting bands.
     let range = visible_band_range(0.0, BAND_HEIGHT, 0.0, BAND_HEIGHT, layout.bands.len());
@@ -128,8 +133,14 @@ fn db_stores_item_tags_and_categories() {
         .unwrap();
 
     let tags = db.all_item_tags().unwrap();
-    assert_eq!(tags.get(key).unwrap(), &vec!["Family".to_string(), "Vacation".to_string()]);
-    assert_eq!(tags.get("local:C:\\pics\\a.jpg").unwrap(), &vec!["Sunset".to_string()]);
+    assert_eq!(
+        tags.get(key).unwrap(),
+        &vec!["Family".to_string(), "Vacation".to_string()]
+    );
+    assert_eq!(
+        tags.get("local:C:\\pics\\a.jpg").unwrap(),
+        &vec!["Sunset".to_string()]
+    );
     let cats = db.all_item_categories().unwrap();
     assert_eq!(cats.get(key).map(String::as_str), Some("Travel"));
 
@@ -138,9 +149,9 @@ fn db_stores_item_tags_and_categories() {
     db.set_item_category(key, None).unwrap();
     let tags = db.all_item_tags().unwrap();
     assert_eq!(tags.get(key).unwrap(), &vec!["Beach".to_string()]);
-    assert!(db.all_item_categories().unwrap().get(key).is_none());
+    assert!(!db.all_item_categories().unwrap().contains_key(key));
 
     // Removing all tags drops the item's tag entry.
     db.set_item_tags(key, &[]).unwrap();
-    assert!(db.all_item_tags().unwrap().get(key).is_none());
+    assert!(!db.all_item_tags().unwrap().contains_key(key));
 }
