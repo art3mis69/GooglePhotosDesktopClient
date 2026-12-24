@@ -526,27 +526,42 @@ fn private_temp_path(dir: &Path, prefix: &str, ext: &str) -> PathBuf {
     dir.join(temp_file_name(prefix, ext))
 }
 
+fn build_ureq_agent(connect_secs: u64, io_secs: u64) -> ureq::Agent {
+    let connect = std::time::Duration::from_secs(connect_secs);
+    let io = std::time::Duration::from_secs(io_secs);
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(connect))
+        .timeout_recv_response(Some(io))
+        .timeout_per_read(Some(io))
+        .timeout_per_write(Some(io))
+        .build()
+        .into()
+}
+
+fn response_content_length(resp: &ureq::http::Response<ureq::Body>) -> Option<u64> {
+    resp.headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+}
+
 /// Fetch a URL and return the bytes, following redirects. Used for public CDN
 /// thumbnails (bounded in size and time to avoid memory/CPU exhaustion).
 fn fetch_url_bytes(url: &str) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
     const MAX_BYTES: u64 = 32 * 1024 * 1024;
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(15))
-        .timeout_read(std::time::Duration::from_secs(30))
-        .timeout_write(std::time::Duration::from_secs(30))
-        .build();
+    let agent = build_ureq_agent(15, 30);
     let resp = agent.get(url).call()?;
-    if let Some(len) = resp
-        .header("Content-Length")
-        .and_then(|s| s.parse::<u64>().ok())
-    {
+    if let Some(len) = response_content_length(&resp) {
         if len > MAX_BYTES {
             anyhow::bail!("response is too large");
         }
     }
     let mut bytes = Vec::new();
-    resp.into_reader().take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    resp.into_body()
+        .into_reader()
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_BYTES {
         anyhow::bail!("response is too large");
     }
@@ -562,15 +577,14 @@ fn fetch_background_image_bytes(source: &str) -> anyhow::Result<Vec<u8>> {
     const MAX_BYTES: u64 = 16 * 1024 * 1024;
     let source = source.trim();
     let url = if source.eq_ignore_ascii_case("bing-daily") {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_secs(15))
-            .build();
+        let agent = build_ureq_agent(15, 15);
         let resp = agent
             .get("https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=1&mkt=en-US")
             .call()
             .map_err(|e| anyhow::anyhow!("Bing wallpaper request failed: {e}"))?;
         let mut body = String::new();
-        resp.into_reader()
+        resp.into_body()
+            .into_reader()
             .take(256 * 1024)
             .read_to_string(&mut body)
             .map_err(|e| anyhow::anyhow!("Bing wallpaper response failed: {e}"))?;
@@ -588,23 +602,19 @@ fn fetch_background_image_bytes(source: &str) -> anyhow::Result<Vec<u8>> {
             "Background URL must start with http:// or https://"
         ));
     };
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(25))
-        .build();
+    let agent = build_ureq_agent(25, 25);
     let resp = agent
         .get(&url)
         .call()
         .map_err(|e| anyhow::anyhow!("background download failed: {e}"))?;
-    if let Some(len) = resp
-        .header("Content-Length")
-        .and_then(|s| s.parse::<u64>().ok())
-    {
+    if let Some(len) = response_content_length(&resp) {
         if len > MAX_BYTES {
             return Err(anyhow::anyhow!("image is too large (max 16 MB)"));
         }
     }
     let mut bytes = Vec::new();
-    resp.into_reader()
+    resp.into_body()
+        .into_reader()
         .take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| anyhow::anyhow!("background download failed: {e}"))?;
@@ -626,13 +636,9 @@ fn fetch_background_image_bytes(source: &str) -> anyhow::Result<Vec<u8>> {
 /// file in memory. Used for non-authenticated web-API items.
 fn download_url_to_file(url: &str, dest: &Path) -> anyhow::Result<()> {
     use std::io::{Read, Write};
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(15))
-        .timeout_read(std::time::Duration::from_secs(60))
-        .timeout_write(std::time::Duration::from_secs(60))
-        .build();
+    let agent = build_ureq_agent(15, 60);
     let resp = agent.get(url).call()?;
-    let mut reader = resp.into_reader();
+    let mut reader = resp.into_body().into_reader();
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -703,24 +709,17 @@ fn download_original_progressive(
             headers: Vec::new(),
         }
     };
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(15))
-        .timeout_read(std::time::Duration::from_secs(60))
-        .timeout_write(std::time::Duration::from_secs(60))
-        .build();
-    let mut req = agent.get(&source.url).set("Accept-Encoding", "identity");
+    let agent = build_ureq_agent(15, 60);
+    let mut req = agent.get(&source.url).header("Accept-Encoding", "identity");
     for (k, v) in &source.headers {
-        req = req.set(k, v);
+        req = req.header(k.as_str(), v.as_str());
     }
     let resp = req.call()?;
-    let total = resp
-        .header("Content-Length")
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(gp.size_bytes);
+    let total = response_content_length(&resp).unwrap_or(gp.size_bytes);
     if total > 0 {
         handle.set_total(total);
     }
-    let mut reader = resp.into_reader();
+    let mut reader = resp.into_body().into_reader();
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .open(dest)
