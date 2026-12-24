@@ -38,15 +38,24 @@ are written, but review any excerpt before sharing it.
 
 ## Credential storage
 
-Account credentials (including Google Photos auth tokens) are stored in
-`settings.json` inside the app data folder. On Unix builds the app restricts the
-data directory to the owner (`0700`) and settings, database, log, and temporary
-files to owner-only permissions (`0600`). On Windows these files rely on the
-user-profile ACL.
+Account identifiers and credentials (including Google Photos auth tokens) are
+encrypted at rest in `settings.json` using ChaCha20-Poly1305. The encryption
+key is kept in `<data dir>/credentials.key`:
 
-Credentials are **not encrypted at rest**. Use a protected OS account, and do
-not share, sync, or upload the app data folder or a portable-mode `data` folder
-to untrusted storage or shared computers.
+- **Windows:** the key file is protected with per-user Windows DPAPI, so copying
+  the app data folder to another user or machine does not reveal credentials.
+- **Linux/macOS (experimental builds):** the key file is owner-only (`0600`).
+  This protects settings files and backups from casual exposure, but anyone
+  with full access to the same OS user account and both files can decrypt them.
+
+The app data directory is restricted to the owner (`0700`) and settings,
+database, log, and temporary files to owner-only permissions (`0600`) on Unix.
+On Windows these files rely on the user-profile ACL. Legacy plaintext settings
+are migrated to encrypted storage automatically on load.
+
+Use a protected OS account, and do not share, sync, or upload the app data
+folder or a portable-mode `data` folder to untrusted storage or shared
+computers.
 
 ## Scope
 

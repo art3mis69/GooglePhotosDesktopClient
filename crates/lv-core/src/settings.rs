@@ -1,3 +1,4 @@
+use crate::credentials;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -225,8 +226,66 @@ impl AppSettings {
             return Self::default();
         };
         let mut settings: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        let needs_migration = settings.has_plaintext_credentials()
+            || !settings.google_auth_data.trim().is_empty()
+            || !settings.google_cookies_path.trim().is_empty();
+        settings.decrypt_credentials(data_dir);
         settings.migrate();
+        if needs_migration {
+            // Persist the encrypted/migrated form immediately so legacy
+            // plaintext credentials do not remain on disk.
+            let _ = settings.save(data_dir);
+        }
         settings
+    }
+
+    fn has_plaintext_credentials(&self) -> bool {
+        self.google_accounts.iter().any(|a| {
+            (!a.email.is_empty() && !credentials::is_encrypted(&a.email))
+                || (!a.auth_data.is_empty() && !credentials::is_encrypted(&a.auth_data))
+        }) || (!self.active_google_account.is_empty()
+            && !credentials::is_encrypted(&self.active_google_account))
+            || (!self.google_auth_data.trim().is_empty()
+                && !credentials::is_encrypted(&self.google_auth_data))
+    }
+
+    fn decrypt_field(data_dir: &Path, value: &mut String) {
+        if value.is_empty() || !credentials::is_encrypted(value) {
+            return;
+        }
+        // On failure keep the encrypted value intact: a later save must not
+        // overwrite it with an empty string or double-encrypt it.
+        if let Ok(plain) = credentials::decrypt(data_dir, value) {
+            *value = plain;
+        }
+    }
+
+    fn decrypt_credentials(&mut self, data_dir: &Path) {
+        for account in &mut self.google_accounts {
+            Self::decrypt_field(data_dir, &mut account.email);
+            Self::decrypt_field(data_dir, &mut account.auth_data);
+        }
+        Self::decrypt_field(data_dir, &mut self.active_google_account);
+        Self::decrypt_field(data_dir, &mut self.google_auth_data);
+    }
+
+    fn encrypt_field(data_dir: &Path, value: &mut String) -> Result<()> {
+        if value.is_empty() || credentials::is_encrypted(value) {
+            return Ok(());
+        }
+        *value = credentials::encrypt(data_dir, value)?;
+        Ok(())
+    }
+
+    fn encrypted_copy(&self, data_dir: &Path) -> Result<Self> {
+        let mut copy = self.clone();
+        for account in &mut copy.google_accounts {
+            Self::encrypt_field(data_dir, &mut account.email)?;
+            Self::encrypt_field(data_dir, &mut account.auth_data)?;
+        }
+        Self::encrypt_field(data_dir, &mut copy.active_google_account)?;
+        Self::encrypt_field(data_dir, &mut copy.google_auth_data)?;
+        Ok(copy)
     }
 
     /// Migrate legacy single-account fields into `google_accounts`.
@@ -286,7 +345,8 @@ impl AppSettings {
             let _ = std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700));
         }
         let path = Self::settings_path(data_dir);
-        let json = serde_json::to_string_pretty(self)?;
+        let encrypted = self.encrypted_copy(data_dir)?;
+        let json = serde_json::to_string_pretty(&encrypted)?;
         // Credentials live in settings.json; keep it owner-only on Unix.
         #[cfg(unix)]
         {
@@ -495,6 +555,57 @@ mod tests {
     }
 
     #[test]
+    fn credentials_are_encrypted_at_rest_and_decrypted_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = AppSettings::default();
+        s.add_google_account(
+            "alice@example.com",
+            "Email=alice@example.com\nandroidId=abc\nToken=SUPERSECRET-TOKEN",
+        );
+        s.active_google_account = "alice@example.com".into();
+        s.save(dir.path()).unwrap();
+
+        let on_disk = std::fs::read_to_string(AppSettings::settings_path(dir.path())).unwrap();
+        assert!(!on_disk.contains("SUPERSECRET-TOKEN"), "token leaked: {on_disk}");
+        assert!(!on_disk.contains("alice@example.com"), "email leaked: {on_disk}");
+        assert!(on_disk.contains("enc:v1:"));
+        assert!(dir.path().join("credentials.key").exists());
+
+        let loaded = AppSettings::load(dir.path());
+        assert_eq!(loaded.google_accounts.len(), 1);
+        assert_eq!(loaded.google_accounts[0].email, "alice@example.com");
+        assert!(loaded.google_accounts[0].auth_data.contains("SUPERSECRET-TOKEN"));
+        assert_eq!(loaded.active_google_account, "alice@example.com");
+    }
+
+    #[test]
+    fn legacy_plaintext_settings_are_migrated_and_encrypted_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let plaintext = serde_json::json!({
+            "google_accounts": [{
+                "email": "alice@example.com",
+                "auth_data": "Email=alice@example.com\nToken=OLD-PLAINTEXT-SECRET"
+            }],
+            "active_google_account": "alice@example.com"
+        });
+        std::fs::write(
+            AppSettings::settings_path(dir.path()),
+            serde_json::to_string_pretty(&plaintext).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = AppSettings::load(dir.path());
+        assert!(loaded.google_accounts[0].auth_data.contains("OLD-PLAINTEXT-SECRET"));
+        let on_disk = std::fs::read_to_string(AppSettings::settings_path(dir.path())).unwrap();
+        assert!(!on_disk.contains("OLD-PLAINTEXT-SECRET"));
+        assert!(!on_disk.contains("alice@example.com"));
+        // Loading the migrated file again still yields usable plaintext in memory.
+        let reloaded = AppSettings::load(dir.path());
+        assert!(reloaded.google_accounts[0].auth_data.contains("OLD-PLAINTEXT-SECRET"));
+        assert_eq!(reloaded.google_accounts[0].email, "alice@example.com");
+    }
+
+    #[test]
     fn unknown_keys_survive_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let json = r#"{
@@ -514,10 +625,18 @@ mod tests {
         let value: Value = serde_json::from_str(&saved).unwrap();
         assert_eq!(value["gotohp_path"], r"C:\gotohp.exe");
         assert_eq!(value["delete_after_upload"], true);
-        assert_eq!(value["google_accounts"][0]["email"], "alice@example.com");
+        // Account identifiers and credentials are encrypted in the file.
+        assert!(!saved.contains("alice@example.com"));
+        assert!(
+            value["google_accounts"][0]["email"]
+                .as_str()
+                .unwrap()
+                .starts_with("enc:v1:")
+        );
         let reloaded = AppSettings::load(dir.path());
         assert_eq!(reloaded.google_accounts.len(), 1);
         assert_eq!(reloaded.active_google_account, "alice@example.com");
+        assert_eq!(reloaded.google_accounts[0].email, "alice@example.com");
     }
 
     #[test]

@@ -173,8 +173,7 @@ Unsigned Windows installers trigger SmartScreen warnings, and macOS requires Dev
 
 ## Logging and privacy
 - Application and API errors are written to `<data dir>/logs/app.log` with size-based rotation (2 MB, one backup `app.log.1`). Set `LV_LOG=debug|info|warn|error` to change verbosity.
-- **Every log message is sanitized before writing**: OAuth tokens, bearer tokens, cookies, `Token=`/`Email=`/`androidId=` values, signed URLs and query parameters, e-mail addresses, absolute paths, media keys and other long opaque tokens are replaced with placeholders such as `<redacted-token>`, `<redacted-path>`, `<redacted-email>`, or `***`.
-- Logs never contain raw credentials, account secrets, signed stream URLs, local file paths, or personal identifiers.
+- Log messages are sanitized before being written.
 - Log files are covered by `.gitignore` (`*.log`) and are never committed.
 
 ## Data and privacy
@@ -183,6 +182,7 @@ Unsigned Windows installers trigger SmartScreen warnings, and macOS requires Dev
   - macOS: `~/Library/Application Support/GooglePhotosDesktopClient`
   - Linux: `$XDG_DATA_HOME/google-photos-desktop-client` (or `~/.local/share/google-photos-desktop-client`)
   - Portable: `<exe folder>/data`
+- Credential fields are encrypted at rest in `settings.json` (see [SECURITY.md](SECURITY.md)).
 - No credentials, cookies, personal paths, or account data are bundled with the source code.
 - Temporary streaming and original-download files are deleted when playback ends or the app closes; stale files from crashed instances are removed on next startup.
 - Temporary files and downloads folders can be changed in **Settings → Storage**.
@@ -190,7 +190,7 @@ Unsigned Windows installers trigger SmartScreen warnings, and macOS requires Dev
 ## Using Google Photos
 1. Open **Settings → Accounts** and add an account.
 2. Complete the embedded Google sign-in flow and paste the `oauth_token` value when prompted.
-3. Credentials are stored only in the local settings file.
+3. Credentials are stored encrypted in the local settings file.
 
 ## Contributing and security
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request. Bug report/feature request forms and a pull request template are included under `.github/`.

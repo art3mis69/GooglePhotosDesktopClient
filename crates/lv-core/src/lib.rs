@@ -1,3 +1,4 @@
+mod credentials;
 pub mod db;
 pub mod exif;
 pub mod layout;

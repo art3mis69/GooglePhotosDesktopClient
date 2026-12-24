@@ -1,0 +1,275 @@
+//! At-rest encryption for stored Google account credentials.
+//!
+//! Credential values are encrypted with ChaCha20-Poly1305 and stored with an
+//! `enc:v1:` prefix in `settings.json`. A random 256-bit key is stored in
+//! `<data dir>/credentials.key`:
+//!
+//! - **Windows:** the key file is protected with per-user DPAPI, so copying
+//!   `settings.json` and `credentials.key` to another user/machine cannot
+//!   decrypt the credentials.
+//! - **Unix (experimental builds):** the key file is owner-only (`0600`) and
+//!   protects against casual exposure of `settings.json` / backups; anyone
+//!   with full access to the same OS user account and both files can decrypt.
+//!
+//! Legacy plaintext settings are transparently migrated on load; failed
+//! decryption leaves the stored ciphertext untouched instead of destroying it.
+
+use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine as _;
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub(crate) const ENC_PREFIX: &str = "enc:v1:";
+const KEY_FILE: &str = "credentials.key";
+const KEY_LEN: usize = 32;
+const AAD: &[u8] = b"GooglePhotosDesktopClient.credentials.v1";
+const ENTROPY: &[u8] = b"GooglePhotosDesktopClient.credentials.key.v1";
+
+pub(crate) fn is_encrypted(value: &str) -> bool {
+    value.starts_with(ENC_PREFIX)
+}
+
+pub(crate) fn encrypt(data_dir: &Path, plaintext: &str) -> Result<String> {
+    let key = load_key(data_dir, true)?;
+    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key)
+        .map_err(|_| anyhow!("invalid credential encryption key"))?;
+    let sealing = LessSafeKey::new(unbound);
+
+    let mut nonce_bytes = [0u8; ring::aead::NONCE_LEN];
+    getrandom::getrandom(&mut nonce_bytes)
+        .map_err(|e| anyhow!("failed to generate credential nonce: {e:?}"))?;
+    let nonce = Nonce::assume_unique_for_key(nonce_bytes);
+
+    let mut in_out = plaintext.as_bytes().to_vec();
+    sealing
+        .seal_in_place_append_tag(nonce, Aad::from(AAD), &mut in_out)
+        .map_err(|_| anyhow!("failed to encrypt credential"))?;
+
+    let mut payload = Vec::with_capacity(nonce_bytes.len() + in_out.len());
+    payload.extend_from_slice(&nonce_bytes);
+    payload.extend_from_slice(&in_out);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(payload);
+    Ok(format!("{ENC_PREFIX}{encoded}"))
+}
+
+pub(crate) fn decrypt(data_dir: &Path, stored: &str) -> Result<String> {
+    let encoded = stored
+        .strip_prefix(ENC_PREFIX)
+        .ok_or_else(|| anyhow!("credential is not encrypted"))?;
+    let payload = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| anyhow!("invalid encrypted credential encoding"))?;
+    if payload.len() <= ring::aead::NONCE_LEN {
+        bail!("encrypted credential is truncated");
+    }
+    let key = load_key(data_dir, false)?;
+    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key)
+        .map_err(|_| anyhow!("invalid credential encryption key"))?;
+    let opening = LessSafeKey::new(unbound);
+
+    let (nonce_bytes, ciphertext) = payload.split_at(ring::aead::NONCE_LEN);
+    let mut nonce_arr = [0u8; ring::aead::NONCE_LEN];
+    nonce_arr.copy_from_slice(nonce_bytes);
+    let nonce = Nonce::assume_unique_for_key(nonce_arr);
+
+    let mut in_out = ciphertext.to_vec();
+    let plaintext = opening
+        .open_in_place(nonce, Aad::from(AAD), &mut in_out)
+        .map_err(|_| anyhow!("could not decrypt credential"))?;
+    String::from_utf8(plaintext.to_vec())
+        .map_err(|_| anyhow!("decrypted credential is not valid UTF-8"))
+}
+
+fn key_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(KEY_FILE)
+}
+
+fn read_key(data_dir: &Path) -> Result<Option<[u8; KEY_LEN]>> {
+    let path = key_path(data_dir);
+    let stored = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!("failed to read credential key {}", path.display())
+            });
+        }
+    };
+    let raw = platform_unprotect(&stored).context("failed to unprotect credential key")?;
+    if raw.len() != KEY_LEN {
+        bail!("credential key has an unexpected length");
+    }
+    let mut key = [0u8; KEY_LEN];
+    key.copy_from_slice(&raw);
+    Ok(Some(key))
+}
+
+fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
+    if let Some(key) = read_key(data_dir)? {
+        return Ok(key);
+    }
+    if !create {
+        bail!("credential encryption key is missing");
+    }
+
+    std::fs::create_dir_all(data_dir)
+        .with_context(|| format!("failed to create {}", data_dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700));
+    }
+
+    let mut key = [0u8; KEY_LEN];
+    getrandom::getrandom(&mut key)
+        .map_err(|e| anyhow!("failed to generate credential key: {e:?}"))?;
+    let stored = platform_protect(&key).context("failed to protect credential key")?;
+
+    let path = key_path(data_dir);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    match opts.open(&path) {
+        Ok(mut file) => {
+            file.write_all(&stored)
+                .with_context(|| format!("failed to write credential key {}", path.display()))?;
+            file.flush()
+                .with_context(|| format!("failed to write credential key {}", path.display()))?;
+            Ok(key)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Another process created the key concurrently; use that one.
+            read_key(data_dir)?.ok_or_else(|| anyhow!("credential encryption key is missing"))
+        }
+        Err(e) => Err(e)
+            .with_context(|| format!("failed to create credential key {}", path.display())),
+    }
+}
+
+#[cfg(windows)]
+fn platform_protect(secret: &[u8]) -> Result<Vec<u8>> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+    };
+    use windows::core::PCWSTR;
+
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: secret.len() as u32,
+        pbData: secret.as_ptr() as *mut u8,
+    };
+    let entropy = CRYPT_INTEGER_BLOB {
+        cbData: ENTROPY.len() as u32,
+        pbData: ENTROPY.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptProtectData(
+            &input,
+            PCWSTR::null(),
+            Some(&entropy as *const _),
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+        .map_err(|e| anyhow!("Windows DPAPI protect failed: {e}"))?;
+        let result = if output.pbData.is_null() {
+            Err(anyhow!("Windows DPAPI returned empty data"))
+        } else {
+            Ok(std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec())
+        };
+        let _ = LocalFree(Some(HLOCAL(output.pbData as *mut core::ffi::c_void)));
+        result
+    }
+}
+
+#[cfg(windows)]
+fn platform_unprotect(stored: &[u8]) -> Result<Vec<u8>> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
+    };
+
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: stored.len() as u32,
+        pbData: stored.as_ptr() as *mut u8,
+    };
+    let entropy = CRYPT_INTEGER_BLOB {
+        cbData: ENTROPY.len() as u32,
+        pbData: ENTROPY.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptUnprotectData(
+            &input,
+            None,
+            Some(&entropy as *const _),
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+        .map_err(|e| anyhow!("Windows DPAPI unprotect failed: {e}"))?;
+        let result = if output.pbData.is_null() {
+            Err(anyhow!("Windows DPAPI returned empty data"))
+        } else {
+            Ok(std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec())
+        };
+        let _ = LocalFree(Some(HLOCAL(output.pbData as *mut core::ffi::c_void)));
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn platform_protect(secret: &[u8]) -> Result<Vec<u8>> {
+    Ok(secret.to_vec())
+}
+
+#[cfg(not(windows))]
+fn platform_unprotect(stored: &[u8]) -> Result<Vec<u8>> {
+    Ok(stored.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encryption_roundtrip_and_tamper_detection() {
+        let dir = tempfile::tempdir().unwrap();
+        let encrypted = encrypt(dir.path(), "Token=supersecret-value").unwrap();
+        assert!(encrypted.starts_with(ENC_PREFIX));
+        assert!(!encrypted.contains("supersecret"));
+        assert_eq!(
+            decrypt(dir.path(), &encrypted).unwrap(),
+            "Token=supersecret-value"
+        );
+        assert!(dir.path().join(KEY_FILE).exists());
+
+        let mut payload = base64::engine::general_purpose::STANDARD
+            .decode(encrypted.strip_prefix(ENC_PREFIX).unwrap())
+            .unwrap();
+        *payload.last_mut().unwrap() ^= 0x01;
+        let tampered = format!(
+            "{ENC_PREFIX}{}",
+            base64::engine::general_purpose::STANDARD.encode(payload)
+        );
+        assert!(decrypt(dir.path(), &tampered).is_err());
+    }
+
+    #[test]
+    fn decryption_fails_without_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let encrypted = encrypt(dir.path(), "secret").unwrap();
+        std::fs::remove_file(dir.path().join(KEY_FILE)).unwrap();
+        assert!(decrypt(dir.path(), &encrypted).is_err());
+        // Decryption must not silently create a new key.
+        assert!(!dir.path().join(KEY_FILE).exists());
+    }
+}
