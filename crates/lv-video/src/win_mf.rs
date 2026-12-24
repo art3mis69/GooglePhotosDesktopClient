@@ -24,15 +24,20 @@ use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::core::{GUID, HSTRING, Interface};
 
-struct MfGuard;
+struct MfGuard {
+    com_initialized: bool,
+}
 
 impl MfGuard {
     fn init() -> Result<Self> {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            MFStartup(MF_VERSION, MFSTARTUP_FULL).context("MFStartup failed")?;
+        let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+        if let Err(e) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) } {
+            if com_initialized {
+                unsafe { CoUninitialize() };
+            }
+            return Err(e).context("MFStartup failed");
         }
-        Ok(Self)
+        Ok(Self { com_initialized })
     }
 }
 
@@ -40,7 +45,9 @@ impl Drop for MfGuard {
     fn drop(&mut self) {
         unsafe {
             let _ = MFShutdown();
-            CoUninitialize();
+            if self.com_initialized {
+                CoUninitialize();
+            }
         }
     }
 }
@@ -447,8 +454,12 @@ fn convert_frame_to_bgra(
                 sx_fp += x_step;
                 let yv = y_tab[y_row[sx] as usize];
                 let cx = sx & !1;
-                let u = uv_row[cx] as usize;
-                let v = uv_row[cx + 1] as usize;
+                let u = uv_row.get(cx).copied().unwrap_or(128) as usize;
+                let v = uv_row
+                    .get(cx + 1)
+                    .or_else(|| uv_row.get(cx))
+                    .copied()
+                    .unwrap_or(128) as usize;
                 let r = ((yv + rv_tab[v] + 32768) >> 16).clamp(0, 255) as u8;
                 let g = ((yv + gu_tab[u] + gv_tab[v] + 32768) >> 16).clamp(0, 255) as u8;
                 let b = ((yv + bu_tab[u] + 32768) >> 16).clamp(0, 255) as u8;
@@ -1137,24 +1148,37 @@ fn pump_audio(
         }
 
         let mut wrote_all = true;
+        let mut write_err: Option<anyhow::Error> = None;
         if !drop_sample {
             if silence_frames > 0 {
                 let zeros = vec![0f32; 4096 * channels];
                 let mut remaining = silence_frames;
                 while remaining > 0 && wrote_all {
                     let n = remaining.min(4096) as usize;
-                    wrote_all = wasapi.write(&zeros[..n * channels])?;
+                    match wasapi.write(&zeros[..n * channels]) {
+                        Ok(v) => wrote_all = v,
+                        Err(e) => {
+                            write_err = Some(e);
+                            wrote_all = false;
+                        }
+                    }
                     remaining -= n as u64;
                 }
             }
             if wrote_all {
                 let frames_left = total_frames.saturating_sub(trim_frames);
-                if frames_left > 0 {
+                if frames_left > 0 && !ptr.is_null() {
                     let samples = unsafe {
                         std::slice::from_raw_parts(ptr as *const f32, total_frames * channels)
                     };
                     let slice = &samples[trim_frames * channels..];
-                    wrote_all = wasapi.write(slice)?;
+                    match wasapi.write(slice) {
+                        Ok(v) => wrote_all = v,
+                        Err(e) => {
+                            write_err = Some(e);
+                            wrote_all = false;
+                        }
+                    }
                     // The sample's PTS defines its end on the media timeline.
                     *write_pos_ms = Some(sample_end.max(target));
                 }
@@ -1162,6 +1186,9 @@ fn pump_audio(
         }
         unsafe {
             let _ = buffer.Unlock();
+        }
+        if let Some(e) = write_err {
+            return Err(e);
         }
         if drop_sample {
             continue;
@@ -1232,16 +1259,29 @@ fn nv12_layout(
     src_stride: usize,
     pitch_hint: Option<usize>,
 ) -> Option<(usize, usize)> {
-    if w == 0 || h == 0 || avail < w * h * 3 / 2 {
+    if w == 0 || h == 0 {
         return None;
     }
+    let min_bytes = w.checked_mul(h)?.checked_mul(3)? / 2;
+    if avail < min_bytes {
+        return None;
+    }
+    let chroma_rows = h.div_ceil(2);
+    let chroma_fits = |stride: usize, rows: usize| -> Option<usize> {
+        if stride < w || rows < h {
+            return None;
+        }
+        let base = stride.checked_mul(rows)?;
+        let end = base.checked_add(stride.checked_mul(chroma_rows)?)?;
+        (end <= avail).then_some(base)
+    };
     let align16 = (w + 15) & !15;
     let mut chosen: Option<(usize, usize)> = None;
     // The decoder's 2D buffer pitch is authoritative when it fits.
     if let Some(p) = pitch_hint {
-        if p >= w && p * h * 3 / 2 <= avail {
+        if p >= w && p.checked_mul(h)?.checked_mul(3)? / 2 <= avail {
             let rows = (avail * 2 / 3) / p;
-            if rows >= h && rows <= h + 128 && p * rows * 3 / 2 <= avail {
+            if rows >= h && rows <= h + 128 && p.checked_mul(rows)?.checked_mul(3)? / 2 <= avail {
                 chosen = Some((p, rows));
             } else {
                 chosen = Some((p, h));
@@ -1251,8 +1291,8 @@ fn nv12_layout(
     if chosen.is_none() {
         // Prefer a stride that exactly accounts for the buffer as a padded
         // 4:2:0 frame (e.g. 854 -> 864, 1080 -> 1088 rows).
-        if avail * 2 % 3 == 0 {
-            let yuv = avail * 2 / 3;
+        if avail % 3 == 0 {
+            let yuv = avail / 3 * 2;
             for cand in [align16, src_stride.max(w), w] {
                 if cand < w || yuv % cand != 0 {
                     continue;
@@ -1266,9 +1306,18 @@ fn nv12_layout(
         }
     }
     let (stride, rows) = chosen.unwrap_or_else(|| {
-        let stride = if src_stride >= w && src_stride * h * 3 / 2 <= avail {
+        let stride = if src_stride >= w
+            && src_stride
+                .checked_mul(h)
+                .and_then(|v| v.checked_mul(3))
+                .is_some_and(|v| v / 2 <= avail)
+        {
             src_stride
-        } else if align16 * h * 3 / 2 <= avail {
+        } else if align16
+            .checked_mul(h)
+            .and_then(|v| v.checked_mul(3))
+            .is_some_and(|v| v / 2 <= avail)
+        {
             align16
         } else {
             w
@@ -1276,17 +1325,13 @@ fn nv12_layout(
         let rows = ((avail * 2 / 3) / stride).clamp(h, h + 128);
         (stride, rows)
     });
-    let chroma_base = stride.checked_mul(rows)?;
-    if chroma_base.checked_add(stride.checked_mul((h + 1) / 2)?)? <= avail {
-        return Some((stride, chroma_base));
+    if let Some(base) = chroma_fits(stride, rows) {
+        return Some((stride, base));
     }
-    // Last resort: tightly packed layout with the visible height.
+    // Last resort: tightly packed layout with the visible height, only if the
+    // full chroma plane actually fits.
     let base = stride.checked_mul(h)?;
-    if base.checked_add(stride.checked_mul((h + 1) / 2)?)? <= avail {
-        Some((stride, base))
-    } else {
-        Some((w, w * h))
-    }
+    chroma_fits(stride, h).map(|_| (stride, base))
 }
 
 #[allow(clippy::too_many_arguments)]

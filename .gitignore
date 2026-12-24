@@ -12,6 +12,15 @@
 *.rpm
 *.AppImage
 *.pkg
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+
+# Portable app data folder next to the executable
+/data/
 
 # Local app data, databases and caches
 *.sqlite
@@ -20,6 +29,9 @@
 *.db
 *.cache
 *.log
+*.log.*
+*.sqlite-journal
+*.sqlite3
 
 # Credentials and account secrets — never commit these
 settings.json

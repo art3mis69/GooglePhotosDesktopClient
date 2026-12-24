@@ -1,5 +1,5 @@
 use crate::BitmapFrame;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -16,8 +16,29 @@ fn run_output(cmd: &mut Command) -> Option<String> {
     }
 }
 
-pub fn extract_thumbnail(_path: &Path, _max_dim: u32) -> Result<BitmapFrame> {
-    bail!("HEIC thumbnail extraction is not implemented on this platform")
+pub fn extract_thumbnail(path: &Path, max_dim: u32) -> Result<BitmapFrame> {
+    let img = image::open(path)
+        .with_context(|| format!("failed to decode thumbnail source {}", path.display()))?;
+    let max_dim = max_dim.max(16);
+    let thumb = img.thumbnail(max_dim, max_dim).to_rgba8();
+    let (w, h) = thumb.dimensions();
+    let mut bgra = thumb.into_raw();
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Ok(BitmapFrame {
+        width: w,
+        height: h,
+        bgra,
+    })
+}
+
+fn has_tool(name: &str) -> bool {
+    Command::new(name)
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 /// Open the native folder picker: AppleScript on macOS, Zenity or KDialog on
@@ -34,11 +55,12 @@ pub fn pick_folder() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        if let Some(p) = run_output(
-            Command::new("zenity")
-                .args(["--file-selection", "--directory", "--title=Choose folder"]),
-        ) {
-            return Some(PathBuf::from(p));
+        if has_tool("zenity") {
+            return run_output(
+                Command::new("zenity")
+                    .args(["--file-selection", "--directory", "--title=Choose folder"]),
+            )
+            .map(PathBuf::from);
         }
         return run_output(
             Command::new("kdialog").args(["--getexistingdirectory", "."]),
@@ -59,11 +81,12 @@ pub fn pick_executable() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        if let Some(p) = run_output(Command::new("zenity").args([
-            "--file-selection",
-            "--title=Choose executable",
-        ])) {
-            return Some(PathBuf::from(p));
+        if has_tool("zenity") {
+            return run_output(Command::new("zenity").args([
+                "--file-selection",
+                "--title=Choose executable",
+            ]))
+            .map(PathBuf::from);
         }
         return run_output(Command::new("kdialog").args(["--getopenfilename", "."]))
             .map(PathBuf::from);
@@ -82,12 +105,13 @@ pub fn pick_subtitle_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        if let Some(p) = run_output(Command::new("zenity").args([
-            "--file-selection",
-            "--title=Choose subtitle",
-            "--file-filter=Subtitles | *.srt *.vtt",
-        ])) {
-            return Some(PathBuf::from(p));
+        if has_tool("zenity") {
+            return run_output(Command::new("zenity").args([
+                "--file-selection",
+                "--title=Choose subtitle",
+                "--file-filter=Subtitles | *.srt *.vtt",
+            ]))
+            .map(PathBuf::from);
         }
         return run_output(Command::new("kdialog").args([
             "--getopenfilename",
@@ -157,7 +181,7 @@ pub fn reveal_in_explorer(path: &Path) -> Result<()> {
 
 /// Check whether a process with `pid` exists. Uses `kill(pid, 0)` on Unix.
 pub fn process_alive(pid: u32) -> bool {
-    if pid == 0 {
+    if pid == 0 || pid > i32::MAX as u32 {
         return false;
     }
     #[cfg(unix)]

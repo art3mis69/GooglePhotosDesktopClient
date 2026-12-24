@@ -89,8 +89,6 @@ impl DownloadHandle {
             st.done = true;
             if st.total == 0 {
                 st.total = st.downloaded;
-            } else if st.downloaded < st.total {
-                st.downloaded = st.total;
             }
         }
         self.inner.cv.notify_all();
@@ -146,6 +144,7 @@ impl GrowingFileServer {
         listener
             .set_nonblocking(true)
             .context("growing-file set_nonblocking failed")?;
+        let token = crate::random_token(16)?;
         // O_EXCL + owner-only permissions (Unix) prevents symlink/pre-creation
         // attacks and other local users reading the private temp file.
         let mut opts = OpenOptions::new();
@@ -177,7 +176,6 @@ impl GrowingFileServer {
             .map(|s| s.to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "mp4".to_string());
-        let token = crate::random_token(16)?;
         let url_path = format!("/s/{token}.{ext}");
         let expected_path: Arc<str> = Arc::from(url_path.as_str());
         let accept_inner = inner.clone();
@@ -288,6 +286,9 @@ fn wait_for_total(inner: &Inner) -> u64 {
 }
 
 fn parse_range(header: &str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
     let spec = header.trim().strip_prefix("bytes=")?;
     let first = spec.split(',').next()?.trim();
     let (a, b) = first.split_once('-')?;
@@ -448,6 +449,14 @@ fn serve_connection(
             .min(buf.len());
         let n = read_at(&file, &mut buf[..want], pos)?;
         if n == 0 {
+            let done = inner
+                .state
+                .lock()
+                .map(|st| st.done || st.error.is_some())
+                .unwrap_or(true);
+            if done {
+                break;
+            }
             // The writer has updated the shared counter but not flushed the
             // file length yet; wait briefly and retry.
             thread::sleep(Duration::from_millis(5));

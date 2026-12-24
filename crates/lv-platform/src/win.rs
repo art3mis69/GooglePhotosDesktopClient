@@ -25,21 +25,23 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-struct ComGuard;
+struct ComGuard {
+    initialized: bool,
+}
 
 impl ComGuard {
     fn init() -> Self {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        }
-        Self
+        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+        Self { initialized }
     }
 }
 
 impl Drop for ComGuard {
     fn drop(&mut self) {
-        unsafe {
-            CoUninitialize();
+        if self.initialized {
+            unsafe {
+                CoUninitialize();
+            }
         }
     }
 }
@@ -270,16 +272,17 @@ pub fn open_in_default_app(path: &Path) -> Result<()> {
 /// Open Windows Explorer with the given file selected (or the folder itself
 /// when the path is a directory).
 pub fn reveal_in_explorer(path: &Path) -> Result<()> {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let arg = if canonical.is_dir() {
-        format!("\"{}\"", canonical.display())
+    use std::os::windows::process::CommandExt;
+    let raw = path.as_os_str().to_string_lossy();
+    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let mut cmd = std::process::Command::new("explorer.exe");
+    if path.is_dir() {
+        cmd.raw_arg(format!("\"{clean}\""));
     } else {
-        format!("/select,\"{}\"", canonical.display())
-    };
-    std::process::Command::new("explorer.exe")
-        .arg(arg)
-        .spawn()
-        .with_context(|| format!("failed to launch Explorer for {}", canonical.display()))?;
+        cmd.raw_arg(format!("/select,\"{clean}\""));
+    }
+    cmd.spawn()
+        .with_context(|| format!("failed to launch Explorer for {}", path.display()))?;
     Ok(())
 }
 
@@ -551,6 +554,9 @@ impl WasapiOutput {
     /// wait timed out (e.g. output was stopped).
     pub fn write(&mut self, samples: &[f32]) -> Result<bool> {
         let channels = self.channels as usize;
+        if channels == 0 {
+            bail!("invalid audio channel count");
+        }
         let total_frames = samples.len() / channels;
         if total_frames == 0 {
             return Ok(true);
@@ -573,6 +579,9 @@ impl WasapiOutput {
                     .render_client
                     .GetBuffer(frames as u32)
                     .context("IAudioRenderClient::GetBuffer failed")?;
+                if buf_ptr.is_null() {
+                    bail!("IAudioRenderClient::GetBuffer returned a null pointer");
+                }
                 let src =
                     &samples[written * channels..(written + frames) * channels];
                 std::ptr::copy_nonoverlapping(

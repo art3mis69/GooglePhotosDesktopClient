@@ -1,6 +1,6 @@
 use crate::media::{MediaItem, MediaKind, ScannedFile};
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -29,6 +29,8 @@ impl LibraryDb {
         }
         let conn = Connection::open(path)
             .with_context(|| format!("failed to open SQLite database {}", path.display()))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .context("failed to set SQLite busy timeout")?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -183,7 +185,10 @@ impl LibraryDb {
                      kind = excluded.kind,
                      size = excluded.size,
                      mtime = excluded.mtime,
-                     display_date = CASE WHEN media.exif_date IS NOT NULL THEN media.exif_date ELSE excluded.mtime END,
+                     exif_date = NULL,
+                     width = NULL,
+                     height = NULL,
+                     display_date = excluded.mtime,
                      metadata_checked = 0",
             )?;
 
@@ -223,8 +228,13 @@ impl LibraryDb {
 
         {
             let mut delete_stmt = tx.prepare("DELETE FROM media WHERE path = ?1")?;
+            let mut delete_tags = tx.prepare("DELETE FROM item_tags WHERE item_key = ?1")?;
+            let mut delete_cat = tx.prepare("DELETE FROM item_categories WHERE item_key = ?1")?;
             for old_path in existing.keys() {
                 if !seen.contains(old_path) {
+                    let key = format!("local:{old_path}");
+                    let _ = delete_tags.execute(params![key]);
+                    let _ = delete_cat.execute(params![key]);
                     delete_stmt.execute(params![old_path])?;
                     stats.removed += 1;
                 }
@@ -237,9 +247,22 @@ impl LibraryDb {
 
     pub fn remove_folder(&mut self, folder_root: &Path) -> Result<usize> {
         let root_str = folder_root.to_string_lossy().to_string();
-        let count = self
-            .conn
-            .execute("DELETE FROM media WHERE folder_root = ?1", params![root_str])?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM item_tags WHERE item_key IN
+             (SELECT 'local:' || path FROM media WHERE folder_root = ?1)",
+            params![root_str],
+        )?;
+        tx.execute(
+            "DELETE FROM item_categories WHERE item_key IN
+             (SELECT 'local:' || path FROM media WHERE folder_root = ?1)",
+            params![root_str],
+        )?;
+        let count = tx.execute(
+            "DELETE FROM media WHERE folder_root = ?1",
+            params![root_str],
+        )?;
+        tx.commit()?;
         Ok(count)
     }
 
@@ -280,25 +303,16 @@ impl LibraryDb {
         width: Option<u32>,
         height: Option<u32>,
     ) -> Result<()> {
-        let mtime: Option<i64> = self
-            .conn
-            .query_row("SELECT mtime FROM media WHERE id = ?1", params![id], |r| r.get(0))
-            .optional()?;
-        let Some(mtime) = mtime else {
-            return Ok(());
-        };
-        let display_date = exif_date.unwrap_or(mtime);
         self.conn.execute(
             "UPDATE media
              SET exif_date = ?1,
-                 display_date = ?2,
-                 width = COALESCE(?3, width),
-                 height = COALESCE(?4, height),
+                 display_date = COALESCE(?1, mtime),
+                 width = ?2,
+                 height = ?3,
                  metadata_checked = 1
-             WHERE id = ?5",
+             WHERE id = ?4",
             params![
                 exif_date,
-                display_date,
                 width.map(|v| v as i64),
                 height.map(|v| v as i64),
                 id

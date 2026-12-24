@@ -39,15 +39,19 @@ impl WallLayout {
     /// Returns deduplicated indices into `self.tiles` intersecting `[scroll_y - overscan, scroll_y + viewport_h + overscan]`.
     pub fn visible_tile_indices(&self, scroll_y: f32, viewport_h: f32, overscan: f32) -> Vec<usize> {
         let range = visible_band_range(scroll_y, viewport_h, overscan, self.band_height, self.bands.len());
-        let mut seen = Vec::new();
+        let mut seen = vec![false; self.tiles.len()];
+        let mut out = Vec::new();
         for band_idx in range {
             for &tile_idx in &self.bands[band_idx] {
-                if !seen.contains(&tile_idx) {
-                    seen.push(tile_idx);
+                if let Some(flag) = seen.get_mut(tile_idx)
+                    && !*flag
+                {
+                    *flag = true;
+                    out.push(tile_idx);
                 }
             }
         }
-        seen
+        out
     }
 }
 
@@ -127,10 +131,12 @@ pub fn compute_wall_layout(
             }
             let total_gap = gap * (row.len().saturating_sub(1) as f32);
             let avail_w = (width - total_gap).max(1.0);
+            let fit_h = (avail_w / aspect_sum.max(0.1)).max(1.0);
             let h = if is_last_row {
-                (avail_w / aspect_sum.max(0.1)).min(row_h)
+                fit_h.min(row_h)
             } else {
-                (avail_w / aspect_sum.max(0.1)).clamp(row_h * 0.65, row_h * 1.45)
+                let low = (row_h * 0.65).min(fit_h);
+                fit_h.clamp(low, row_h * 1.45)
             };
 
             let mut x = 0.0_f32;

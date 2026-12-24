@@ -9,8 +9,8 @@ cd "$ROOT"
 
 RAW_ARCH="${1:-$(uname -m)}"
 case "$RAW_ARCH" in
-  x64|x86_64|amd64) ARCH="x64"; TARGET="x86_64-unknown-linux-gnu"; NFPM_ARCH="amd64" ;;
-  arm64|aarch64)    ARCH="arm64"; TARGET="aarch64-unknown-linux-gnu"; NFPM_ARCH="arm64" ;;
+  x64|x86_64|amd64) ARCH="x64"; TARGET="x86_64-unknown-linux-gnu"; NFPM_ARCH="amd64"; RPM_ARCH="x86_64" ;;
+  arm64|aarch64)    ARCH="arm64"; TARGET="aarch64-unknown-linux-gnu"; NFPM_ARCH="arm64"; RPM_ARCH="aarch64" ;;
   *) echo "Unsupported architecture: $RAW_ARCH (use x64 or arm64)" >&2; exit 2 ;;
 esac
 
@@ -60,7 +60,7 @@ if command -v nfpm >/dev/null 2>&1; then
       -e "s|@STAGE@|$STAGE|g" \
       packaging/linux/nfpm.yaml.in > "$CFG"
   nfpm package -f "$CFG" -p deb -t "$DIST/google-photos-desktop-client_${VERSION}_${NFPM_ARCH}.deb"
-  nfpm package -f "$CFG" -p rpm -t "$DIST/google-photos-desktop-client-${VERSION}-1.${NFPM_ARCH}.rpm"
+  nfpm package -f "$CFG" -p rpm -t "$DIST/google-photos-desktop-client-${VERSION}-1.${RPM_ARCH}.rpm"
   echo "Packages: $DIST/google-photos-desktop-client_${VERSION}_${NFPM_ARCH}.deb and .rpm"
 else
   echo "nfpm not found; skipped .deb and .rpm. Install nfpm to build Linux packages." >&2
@@ -69,7 +69,7 @@ fi
 # Checksums for release verification.
 (
   cd "$DIST"
-  find . -maxdepth 1 -type f \( -name "google-photos-desktop-client-*" \) -print0 \
+  find . -maxdepth 1 -type f \( -name "google-photos-desktop-client*" \) -print0 \
     | sort -z | xargs -0 sha256sum > "SHA256SUMS-linux-$ARCH.txt"
 )
 echo "Checksums: $DIST/SHA256SUMS-linux-$ARCH.txt"

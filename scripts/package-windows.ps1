@@ -99,7 +99,7 @@ if ($Installer) {
         if ($cmd) { $iscc = $cmd.Source }
     }
     if (-not $iscc) {
-        Write-Warning "Inno Setup (ISCC.exe) not found; skipping installer. Install Inno Setup 6.3+ to build the setup executable."
+        throw "Inno Setup (ISCC.exe) not found but -Installer was requested. Install Inno Setup 6.3+."
     } else {
         & $iscc "/DAppVersion=$Version" "/DArch=$Arch" "/DSourceDir=$portableDir" (Join-Path $root "packaging\windows\installer.iss")
         if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed" }

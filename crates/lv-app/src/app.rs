@@ -10,7 +10,7 @@ use gpui::{
 use image::{Frame, RgbaImage};
 use lv_core::{
     AppSettings, LibraryDb, MediaItem, MediaKind, WallLayout, compute_wall_layout,
-    read_exif_date_and_dims, scan_folder,
+    read_exif_date_and_dims,
 };
 use lv_google::stream_proxy::{
     DashVideoVariant, StreamProxy, auto_pick_height, dash_video_variants, measure_network_mbps,
@@ -634,10 +634,23 @@ fn fetch_background_image_bytes(source: &str) -> anyhow::Result<Vec<u8>> {
 /// CDN URLs directly.
 /// Stream a public CDN URL directly to `dest` without buffering the whole
 /// file in memory. Used for non-authenticated web-API items.
-fn download_url_to_file(url: &str, dest: &Path) -> anyhow::Result<()> {
+pub(crate) fn download_url_to_file(url: &str, dest: &Path) -> anyhow::Result<()> {
+    download_url_to_file_headers(url, &[], dest)
+}
+
+fn download_url_to_file_headers(
+    url: &str,
+    headers: &[(String, String)],
+    dest: &Path,
+) -> anyhow::Result<()> {
     use std::io::{Read, Write};
     let agent = build_ureq_agent(15, 60);
-    let resp = agent.get(url).call()?;
+    let mut req = agent.get(url).header("Accept-Encoding", "identity");
+    for (k, v) in headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let resp = req.call()?;
+    let expected = response_content_length(&resp).unwrap_or(0);
     let mut reader = resp.into_body().into_reader();
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -646,15 +659,27 @@ fn download_url_to_file(url: &str, dest: &Path) -> anyhow::Result<()> {
         .open(dest)
         .map_err(|e| anyhow::anyhow!("failed to create {}: {e}", dest.display()))?;
     let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
+    let mut copied = 0u64;
+    let result = (|| -> anyhow::Result<()> {
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n])?;
+            copied += n as u64;
         }
-        file.write_all(&buf[..n])?;
+        if expected > 0 && copied != expected {
+            anyhow::bail!("download ended early ({copied} of {expected} bytes)");
+        }
+        file.flush()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(dest);
     }
-    file.flush()?;
-    Ok(())
+    result
 }
 
 fn download_cloud_to_file(
@@ -664,10 +689,15 @@ fn download_cloud_to_file(
 ) -> anyhow::Result<()> {
     if gp.thumb_needs_auth() {
         if let Some(handle) = client {
-            let mut guard = handle
-                .lock()
-                .map_err(|_| anyhow::anyhow!("Google Photos client lock poisoned"))?;
-            return guard.download_item_to_file(gp, dest);
+            // Resolve the signed URL + bearer header under the lock, then
+            // release it before streaming the file.
+            let source = {
+                let mut guard = handle
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Google Photos client lock poisoned"))?;
+                guard.get_stream_source(gp)?
+            };
+            return download_url_to_file_headers(&source.url, &source.headers, dest);
         }
         anyhow::bail!("Google Photos client is not connected");
     }
@@ -758,11 +788,26 @@ fn sanitize_filename(name: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.trim().trim_matches('.').to_string();
-    if trimmed.is_empty() {
+    let mut result = if trimmed.is_empty() {
         "download".to_string()
     } else {
         trimmed
+    };
+    let stem = result
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
+    if reserved {
+        result.insert(0, '_');
     }
+    result
 }
 
 /// Extract the owning PID from one of our temp file names, e.g.
@@ -1115,10 +1160,17 @@ fn sidecar_subtitles_for(media_path: &Path) -> Option<(PathBuf, Vec<SubtitleCue>
 /// Download filename for a cloud item (sanitized, with a sensible extension).
 fn cloud_file_name(gp: &GpItem) -> String {
     let mut name = sanitize_filename(&gp.display_name());
-    if !name.contains('.') {
-        let ext = gp
-            .extension()
-            .unwrap_or_else(|| if gp.is_video { "mp4".into() } else { "jpg".into() });
+    let ext = gp
+        .extension()
+        .map(|e| {
+            e.chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(8)
+                .collect::<String>()
+        })
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| if gp.is_video { "mp4".into() } else { "jpg".into() });
+    if !name.to_ascii_lowercase().ends_with(&format!(".{}", ext.to_ascii_lowercase())) {
         name.push('.');
         name.push_str(&ext);
     }
@@ -1233,6 +1285,20 @@ fn find_vlc() -> Option<PathBuf> {
             if let Some(dir) = std::env::var_os(var) {
                 candidates.push(PathBuf::from(&dir).join("VideoLAN").join("VLC").join(exe));
             }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        candidates.push(PathBuf::from("/Applications/VLC.app/Contents/MacOS/VLC"));
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(
+                PathBuf::from(home)
+                    .join("Applications")
+                    .join("VLC.app")
+                    .join("Contents")
+                    .join("MacOS")
+                    .join("VLC"),
+            );
         }
     }
     if let Some(path) = std::env::var_os("PATH") {
@@ -1861,6 +1927,7 @@ pub struct LocalViewApp {
     background_image: Option<Arc<RenderImage>>,
     background_loading: bool,
     background_error: Option<String>,
+    background_generation: u64,
     /// Draft text for the custom background image URL input in Settings.
     background_url_draft: String,
     // Filtered + sorted view of local + cloud items.
@@ -1919,6 +1986,7 @@ pub struct LocalViewApp {
     selected: HashSet<i64>,
 
     scanning: bool,
+    pending_rescan: bool,
     status_text: SharedString,
     status_is_error: bool,
 
@@ -2017,6 +2085,7 @@ impl LocalViewApp {
             background_image: None,
             background_loading: false,
             background_error: None,
+            background_generation: 0,
             background_url_draft,
             items: Arc::from(Vec::new()),
             layout: Arc::new(WallLayout::default()),
@@ -2050,6 +2119,7 @@ impl LocalViewApp {
             inflight_thumbs: 0,
             selected: HashSet::new(),
             scanning: false,
+            pending_rescan: false,
             status_text: "Ready".into(),
             status_is_error: false,
             viewer: None,
@@ -2081,7 +2151,15 @@ impl LocalViewApp {
             return;
         }
         let cache = self.background_cache_path();
-        if cache.is_file() {
+        let refresh_bing = source.eq_ignore_ascii_case("bing-daily")
+            && std::fs::metadata(&cache)
+                .and_then(|m| m.modified())
+                .map(|t| {
+                    let dt: chrono::DateTime<chrono::Local> = t.into();
+                    dt.date_naive() != chrono::Local::now().date_naive()
+                })
+                .unwrap_or(true);
+        if cache.is_file() && !refresh_bing {
             self.background_loading = true;
             cx.spawn(async move |this, cx| {
                 let result = cx
@@ -2137,31 +2215,45 @@ impl LocalViewApp {
             self.clear_background(cx);
             return;
         }
+        self.background_generation = self.background_generation.wrapping_add(1);
+        let generation = self.background_generation;
         self.background_loading = true;
         self.background_error = None;
         self.status_text = "Fetching background image…".into();
         self.status_is_error = false;
         let cache_path = self.background_cache_path();
+        let cache_tmp = cache_path.with_file_name(format!(
+            "background.cache.{}.{}.tmp",
+            std::process::id(),
+            generation
+        ));
         let is_bing = source.eq_ignore_ascii_case("bing-daily");
         cx.notify();
         cx.spawn(async move |this, cx| {
             let source_bg = source.clone();
+            let cache_tmp_bg = cache_tmp.clone();
             let result = cx
                 .background_spawn(async move {
                     let bytes = fetch_background_image_bytes(&source_bg)?;
-                    std::fs::write(&cache_path, &bytes)
-                        .map_err(|e| anyhow::anyhow!("could not cache background: {e}"))?;
                     let dyn_img = image::load_from_memory(&bytes)
                         .map_err(|e| anyhow::anyhow!("invalid image: {e}"))?;
                     let rgba = dyn_img.to_rgba8();
                     let (w, h) = rgba.dimensions();
+                    std::fs::write(&cache_tmp_bg, &bytes)
+                        .map_err(|e| anyhow::anyhow!("could not cache background: {e}"))?;
                     anyhow::Ok((w, h, rgba_to_bgra(rgba.into_raw())))
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if app.background_generation != generation {
+                    let _ = std::fs::remove_file(&cache_tmp);
+                    return;
+                }
                 app.background_loading = false;
                 match result {
                     Ok((w, h, bgra)) => {
+                        let _ = std::fs::remove_file(&cache_path);
+                        let _ = std::fs::rename(&cache_tmp, &cache_path);
                         app.set_background_image(w, h, bgra, cx);
                         app.settings.background_url = if is_bing {
                             "bing-daily".to_string()
@@ -2179,6 +2271,7 @@ impl LocalViewApp {
                         app.status_is_error = false;
                     }
                     Err(e) => {
+                        let _ = std::fs::remove_file(&cache_tmp);
                         let msg = format!("{e}");
                         lv_log::error("app", &format!("background image failed: {msg}"));
                         app.background_error = Some(msg.clone());
@@ -2213,12 +2306,12 @@ impl LocalViewApp {
             cx.notify();
             return;
         }
-        self.settings.background_url = url.clone();
-        self.save_settings();
+        self.background_url_draft = url.clone();
         self.fetch_background(url, cx);
     }
 
     fn clear_background(&mut self, cx: &mut Context<Self>) {
+        self.background_generation = self.background_generation.wrapping_add(1);
         self.settings.background_url.clear();
         self.background_url_draft.clear();
         self.save_settings();
@@ -2881,9 +2974,12 @@ impl LocalViewApp {
 
     fn load_library_and_rescan(&mut self, cx: &mut Context<Self>) {
         if self.scanning {
+            self.pending_rescan = true;
             return;
         }
         self.scanning = true;
+        self.thumbs.clear();
+        self.thumb_order.clear();
         self.status_text = if self.settings.folders.is_empty() {
             "Add a folder to start browsing".into()
         } else {
@@ -2921,6 +3017,10 @@ impl LocalViewApp {
                     if app.status_text.starts_with("Scanning") {
                         app.status_text = "Add a folder to start browsing".into();
                     }
+                    if app.pending_rescan {
+                        app.pending_rescan = false;
+                        app.load_library_and_rescan(cx);
+                    }
                     cx.notify();
                 });
                 return;
@@ -2946,7 +3046,11 @@ impl LocalViewApp {
                                 unavailable.push(folder.display().to_string());
                                 continue;
                             }
-                            let scanned = scan_folder(folder);
+                            let (scanned, complete) = lv_core::scan_folder_checked(folder);
+                            if !complete {
+                                unavailable.push(folder.display().to_string());
+                                continue;
+                            }
                             if let Ok(stats) = db.sync_folder(folder, &scanned) {
                                 added += stats.added;
                                 updated += stats.updated;
@@ -2976,6 +3080,10 @@ impl LocalViewApp {
                 app.scanning = false;
                 app.status_text = summary_msg.into();
                 app.status_is_error = false;
+                if app.pending_rescan {
+                    app.pending_rescan = false;
+                    app.load_library_and_rescan(cx);
+                }
                 app.schedule_visible_thumbs(cx);
                 cx.notify();
             });
@@ -2986,13 +3094,20 @@ impl LocalViewApp {
                     let Ok(db) = LibraryDb::open(&db_path) else {
                         return None;
                     };
-                    let pending = db.list_unchecked_metadata(400).unwrap_or_default();
-                    if pending.is_empty() {
-                        return None;
+                    let mut did_any = false;
+                    for _ in 0..50 {
+                        let pending = db.list_unchecked_metadata(200).unwrap_or_default();
+                        if pending.is_empty() {
+                            break;
+                        }
+                        did_any = true;
+                        for (id, path) in pending {
+                            let meta = read_exif_date_and_dims(&path);
+                            let _ = db.update_metadata(id, meta.exif_date, meta.width, meta.height);
+                        }
                     }
-                    for (id, path) in pending {
-                        let meta = read_exif_date_and_dims(&path);
-                        let _ = db.update_metadata(id, meta.exif_date, meta.width, meta.height);
+                    if !did_any {
+                        return None;
                     }
                     db.list_all().ok()
                 })
@@ -3960,13 +4075,13 @@ impl LocalViewApp {
                     .await;
 
                 let _ = this.update(cx, |app, cx| {
-                    let Some(ref mut v) = app.viewer else { return };
-                    if v.item_id != item_id {
+                    if app.viewer.as_ref().is_none_or(|v| v.item_id != item_id) {
                         if let Ok(path) = &result {
                             let _ = std::fs::remove_file(path);
                         }
                         return;
                     }
+                    let Some(ref mut v) = app.viewer else { return };
                     v.still_error = None;
 
                     match result {

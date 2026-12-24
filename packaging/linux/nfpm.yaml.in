@@ -7,10 +7,43 @@ section: graphics
 priority: optional
 maintainer: Google Photos Desktop Client contributors
 vendor: Google Photos Desktop Client
-license: MITNC-1.0
+license: LicenseRef-MITNC-1.0
 description: |
   Browse local media folders and Google Photos in one desktop app.
   Includes library views, tags and categories, DASH streaming, and original downloads.
+overrides:
+  deb:
+    depends:
+      - libx11-6
+      - libxcb1
+      - libxcb-render0
+      - libxcb-shm0
+      - libxcb-xfixes0
+      - libxcb-shape0
+      - libxcb-xkb1
+      - libxcb-randr0
+      - libxcb-xinput0
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libfontconfig1
+      - libfreetype6
+      - libwayland-client0
+      - libasound2t64 | libasound2
+      - libvulkan1
+  rpm:
+    depends:
+      - libX11
+      - libxcb
+      - libxcb-render
+      - libxcb-shm
+      - libxcb-xfixes
+      - libxkbcommon
+      - libxkbcommon-x11
+      - fontconfig
+      - freetype
+      - libwayland-client
+      - alsa-lib
+      - vulkan-loader
 contents:
   - src: @STAGE@/usr/lib/google-photos-desktop-client
     dst: /usr/lib/google-photos-desktop-client

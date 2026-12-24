@@ -3157,6 +3157,7 @@ dependencies = [
  "getrandom 0.4.4",
  "imagesize 0.14.0",
  "kamadak-exif",
+ "lv-log",
  "ring",
  "rusqlite",
  "serde",
@@ -3191,8 +3192,8 @@ name = "lv-platform"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "serde",
- "serde_json",
  "windows 0.61.3",
 ]
 

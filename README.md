@@ -67,7 +67,7 @@ Windows x64 is recommended. Builds for Windows ARM64, Linux, and macOS are exper
 
 ### 1. Portable
 - Download the portable archive for your OS/architecture and extract it anywhere.
-- Include a `portable.txt` file next to the executable (the release archives already include one). The app stores its data in `<exe folder>/data` instead of the system app-data folder.
+- Include a `portable.txt` file next to the executable (Windows and Linux release archives already include one; the macOS `.app` does not include a portable marker). The app stores its data in `<exe folder>/data` instead of the system app-data folder.
 - `--portable` forces the same behaviour from the command line or a shortcut.
 - No installer, registry entries, or system-wide files are required.
 

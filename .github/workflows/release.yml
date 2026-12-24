@@ -15,9 +15,33 @@ permissions:
   contents: read
 
 jobs:
+  validate:
+    name: Validate release version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate tag against Cargo.toml
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "${{ inputs.publish_tag }}" ]; then
+            echo "No publish_tag supplied; building artifacts without publishing."
+            exit 0
+          fi
+          tag="${{ inputs.publish_tag || github.ref_name }}"
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Cargo.toml version '$version' must be numeric MAJOR.MINOR.PATCH for packaging." >&2
+            exit 1
+          fi
+          if [ "$tag" != "v$version" ]; then
+            echo "Tag '$tag' does not match Cargo.toml version v$version." >&2
+            exit 1
+          fi
+
   windows:
     name: Windows ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +55,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Run tests
+        run: cargo test --workspace --release
       - name: Install Inno Setup
         if: matrix.installer
         shell: pwsh
@@ -55,6 +81,7 @@ jobs:
   macos:
     name: macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
@@ -89,13 +116,14 @@ jobs:
   linux:
     name: Linux ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-22.04
             arch: x64
-          - runner: ubuntu-24.04-arm
+          - runner: ubuntu-22.04-arm
             arch: arm64
     steps:
       - uses: actions/checkout@v4

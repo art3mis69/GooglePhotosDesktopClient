@@ -218,7 +218,7 @@ fn fetch_mobile_thumbnail(
         lv_log::warn("api", &format!("thumbnail endpoint returned HTTP {status}"));
         bail!(
             "thumbnail endpoint returned HTTP {status} for media key {}â€¦",
-            &media_key[..media_key.len().min(16)]
+            crate::short_key_prefix(media_key, 16)
         );
     }
     let bytes = resp
@@ -228,7 +228,7 @@ fn fetch_mobile_thumbnail(
     if bytes.is_empty() {
         bail!(
             "thumbnail endpoint returned an empty body for media key {}â€¦",
-            &media_key[..media_key.len().min(16)]
+            crate::short_key_prefix(media_key, 16)
         );
     }
     Ok(bytes)
@@ -292,11 +292,13 @@ fn parse_prepare_download_response(data: &[u8]) -> Result<String> {
         .and_then(pb_msg)
         .or_else(|| pb_get(&f5, 3).and_then(pb_msg))
         .context("prepare-download response has no URL container (1.5.2 / 1.5.3)")?;
-    pb_get(&container, 6)
+    let raw = pb_get(&container, 6)
         .and_then(pb_str)
         .or_else(|| pb_get(&container, 5).and_then(pb_str))
-        .map(str::to_string)
-        .context("prepare-download response has no download URL (field 5/6)")
+        .context("prepare-download response has no download URL (field 5/6)")?;
+    Ok(crate::validate_google_url(raw)
+        .context("prepare-download response returned an untrusted URL")?
+        .to_string())
 }
 
 /// Ask the mobile API for a fresh, short-lived download URL for `media_key`.
@@ -339,8 +341,10 @@ fn download_mobile_item(
     let url = match fetch_prepared_download_url(client, bearer, media_key) {
         Ok(u) => u,
         Err(e) if !fallback_url.is_empty() => {
-            let _ = e;
-            fallback_url.to_string()
+            lv_log::warn("api", &format!("prepare-download failed; using fallback URL: {e}"));
+            crate::validate_google_url(fallback_url)
+                .context("fallback download URL is not a trusted Google HTTPS URL")?
+                .to_string()
         }
         Err(e) => return Err(e),
     };
@@ -358,7 +362,7 @@ fn download_mobile_item(
         lv_log::warn("api", &format!("download endpoint returned HTTP {status}"));
         bail!(
             "download endpoint returned HTTP {status} for media key {}â€¦",
-            &media_key[..media_key.len().min(16)]
+            crate::short_key_prefix(media_key, 16)
         );
     }
     Ok(resp)
@@ -394,11 +398,24 @@ fn stream_mobile_item_to_file(
         item.download_image_url()
     };
     let mut resp = download_mobile_item(client, bearer, &item.media_key, &fallback)?;
+    let expected = resp.content_length().unwrap_or(0);
     let mut file = std::fs::File::create(dest)
         .with_context(|| format!("failed to create {}", dest.display()))?;
-    std::io::copy(&mut resp, &mut file)
-        .with_context(|| format!("failed to write {}", dest.display()))?;
-    Ok(())
+    let result = (|| -> Result<()> {
+        let copied = std::io::copy(&mut resp, &mut file)
+            .with_context(|| format!("failed to write {}", dest.display()))?;
+        if expected > 0 && copied != expected {
+            bail!("download ended early ({copied} of {expected} bytes)");
+        }
+        file.flush()
+            .with_context(|| format!("failed to flush {}", dest.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(dest);
+    }
+    result
 }
 
 /// Stream the full original bytes of a mobile item to `dest`, reporting
@@ -423,21 +440,35 @@ fn stream_mobile_item_to_file_progress(
         .with_context(|| format!("failed to create {}", dest.display()))?;
     let mut buf = vec![0u8; 128 * 1024];
     let mut downloaded = 0u64;
-    loop {
-        let n = resp
-            .read(&mut buf)
-            .with_context(|| format!("failed to read download for {}", dest.display()))?;
-        if n == 0 {
-            break;
+    let result = (|| -> Result<()> {
+        loop {
+            let n = resp
+                .read(&mut buf)
+                .with_context(|| format!("failed to read download for {}", dest.display()))?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n])
+                .with_context(|| format!("failed to write {}", dest.display()))?;
+            downloaded += n as u64;
+            progress(downloaded, total);
         }
-        file.write_all(&buf[..n])
-            .with_context(|| format!("failed to write {}", dest.display()))?;
-        downloaded += n as u64;
-        progress(downloaded, total);
+        if total > 0 && downloaded != total {
+            bail!(
+                "download ended early ({downloaded} of {total} bytes)"
+            );
+        }
+        file.flush()
+            .with_context(|| format!("failed to flush {}", dest.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(dest);
+    } else {
+        progress(downloaded, total.max(downloaded));
     }
-    let _ = file.flush();
-    progress(downloaded.max(total), total.max(downloaded));
-    Ok(())
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -704,7 +735,9 @@ fn mobile_stream_source(client: &Client, bearer: &str, item: &GpItem) -> Result<
         Ok(u) => u,
         Err(e) if !fallback.is_empty() => {
             lv_log::warn("api", &format!("prepare-download failed; using fallback URL: {e}"));
-            fallback
+            crate::validate_google_url(&fallback)
+                .context("fallback download URL is not a trusted Google HTTPS URL")?
+                .to_string()
         }
         Err(e) => return Err(e),
     };
@@ -2330,8 +2363,8 @@ mod tests {
                     pb_msg_field(
                         2,
                         &[
-                            pb_bytes_field(5, b"https://lh3.example/edited"),
-                            pb_bytes_field(6, b"https://lh3.example/original"),
+                            pb_bytes_field(5, b"https://lh3.googleusercontent.com/edited"),
+                            pb_bytes_field(6, b"https://lh3.googleusercontent.com/original"),
                         ],
                     ),
                 ],
@@ -2339,7 +2372,7 @@ mod tests {
         );
         assert_eq!(
             parse_prepare_download_response(&photo).unwrap(),
-            "https://lh3.example/original"
+            "https://lh3.googleusercontent.com/original"
         );
 
         // Photo with only the edited URL.
@@ -2349,13 +2382,13 @@ mod tests {
                 5,
                 &[
                     pb_varint_field(1, 1),
-                    pb_msg_field(2, &[pb_bytes_field(5, b"https://lh3.example/edited")]),
+                    pb_msg_field(2, &[pb_bytes_field(5, b"https://lh3.googleusercontent.com/edited")]),
                 ],
             )],
         );
         assert_eq!(
             parse_prepare_download_response(&edited_only).unwrap(),
-            "https://lh3.example/edited"
+            "https://lh3.googleusercontent.com/edited"
         );
 
         // Video: 1.5.3.5 = download URL.
@@ -2365,13 +2398,13 @@ mod tests {
                 5,
                 &[
                     pb_varint_field(1, 2),
-                    pb_msg_field(3, &[pb_bytes_field(5, b"https://video.example/v.mp4")]),
+                    pb_msg_field(3, &[pb_bytes_field(5, b"https://video-downloads.googleusercontent.com/v.mp4")]),
                 ],
             )],
         );
         assert_eq!(
             parse_prepare_download_response(&video).unwrap(),
-            "https://video.example/v.mp4"
+            "https://video-downloads.googleusercontent.com/v.mp4"
         );
 
         // Missing 1.5 -> error.
@@ -2499,7 +2532,7 @@ mod tests {
                 2,
                 &[
                     pb_msg_field(1, &[pb_msg_field(9, &[pb_varint_field(1, 4032), pb_varint_field(2, 3024)])]),
-                    pb_bytes_field(6, b"https://lh3.example/abc=w4032-h3024"),
+                    pb_bytes_field(6, b"https://lh3.googleusercontent.com/abc=w4032-h3024"),
                 ],
             ),
         ]
@@ -2530,7 +2563,7 @@ mod tests {
         assert!(parsed.is_original_quality);
         assert_eq!(parsed.origin, "shared");
         assert_eq!(parsed.location_name.as_deref(), Some("Paris, France"));
-        assert_eq!(parsed.base_url, "https://lh3.example/abc");
+        assert_eq!(parsed.base_url, "https://lh3.googleusercontent.com/abc");
         assert!(parsed.auth_thumb_url.is_some());
         assert!(parsed.thumb_needs_auth());
     }

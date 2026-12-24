@@ -313,9 +313,6 @@ fn load_rows(
     }
 
     rows.retain(|r| r.matches_kind(opts));
-    if let Some(limit) = opts.limit {
-        rows.truncate(limit);
-    }
     Ok(rows)
 }
 
@@ -394,7 +391,10 @@ fn cmd_list(args: &[String]) -> anyhow::Result<()> {
     let data_dir = AppSettings::default_data_dir();
     let settings = AppSettings::load(&data_dir);
     let mut client = None;
-    let rows = load_rows(&settings, &opts, &mut client)?;
+    let mut rows = load_rows(&settings, &opts, &mut client)?;
+    if let Some(limit) = opts.limit {
+        rows.truncate(limit);
+    }
     print_rows(&rows, opts.json);
     Ok(())
 }
@@ -467,11 +467,26 @@ fn sanitize_filename(name: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.trim().trim_matches('.').to_string();
-    if trimmed.is_empty() {
+    let mut result = if trimmed.is_empty() {
         "download".to_string()
     } else {
         trimmed
+    };
+    let stem = result
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
+    if reserved {
+        result.insert(0, '_');
     }
+    result
 }
 
 fn unique_path(dir: &Path, name: &str) -> PathBuf {
@@ -512,9 +527,39 @@ fn cmd_download(args: &[String]) -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| settings.resolved_downloads_dir());
     std::fs::create_dir_all(&dest_dir)?;
-    let name = sanitize_filename(&item.display_name());
+    let mut name = sanitize_filename(&item.display_name());
+    if !name.contains('.') {
+        if let Some(ext) = item.extension() {
+            let ext: String = ext
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(8)
+                .collect();
+            if !ext.is_empty() {
+                name.push('.');
+                name.push_str(&ext);
+            }
+        }
+    }
     let dest = unique_path(&dest_dir, &name);
-    client.download_item_to_file(&item, &dest)?;
+    let download_result = if item.thumb_needs_auth() {
+        client.download_item_to_file(&item, &dest)
+    } else {
+        let url = client
+            .get_item_download_url(&item.media_key)
+            .unwrap_or_else(|_| {
+                if item.is_video {
+                    item.download_video_url()
+                } else {
+                    item.download_image_url()
+                }
+            });
+        crate::app::download_url_to_file(&url, &dest)
+    };
+    if let Err(e) = download_result {
+        let _ = std::fs::remove_file(&dest);
+        return Err(e);
+    }
     if opts.json {
         println!(
             "{}",

@@ -11,7 +11,7 @@ pub use growing_file::{DownloadProgress, GrowingFileServer};
 
 pub use mobile_client::{OauthTokenClient, add_google_account_from_oauth_token};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 use std::collections::hash_map::DefaultHasher;
@@ -30,6 +30,47 @@ pub(crate) fn random_token(bytes: usize) -> Result<String> {
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
     Ok(out)
+}
+
+/// Validate a Google service URL before sending credentials or making a local
+/// proxy request. Requires HTTPS, no embedded credentials/ports, and a trusted
+/// Google host suffix.
+pub(crate) fn validate_google_url(raw: &str) -> Result<url::Url> {
+    let parsed = url::Url::parse(raw.trim()).context("invalid URL")?;
+    if parsed.scheme() != "https" {
+        bail!("refusing non-HTTPS URL");
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        bail!("refusing URL with unexpected authority");
+    }
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let allowed = ["google.com", "googleusercontent.com", "googlevideo.com", "gstatic.com"]
+        .iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")));
+    if !allowed {
+        bail!("refusing untrusted URL host");
+    }
+    Ok(parsed)
+}
+
+pub(crate) fn google_https_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many redirects");
+        }
+        if validate_google_url(attempt.url().as_str()).is_ok() {
+            attempt.follow()
+        } else {
+            attempt.error("refusing redirect to untrusted host")
+        }
+    })
+}
+
+pub(crate) fn short_key_prefix(key: &str, max_chars: usize) -> String {
+    key.chars().take(max_chars).collect()
 }
 
 /// Accept only loopback Host headers for the local helper servers. This blocks
@@ -197,12 +238,7 @@ impl GpItem {
         self.filename
             .clone()
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                format!(
-                    "cloud_{}",
-                    &self.media_key[..self.media_key.len().min(8)]
-                )
-            })
+            .unwrap_or_else(|| format!("cloud_{}", short_key_prefix(&self.media_key, 8)))
     }
 
     /// File extension (lower-case, without the dot) inferred from the filename.
@@ -359,17 +395,28 @@ pub trait GphotosClient: Send {
     fn list_all(&mut self) -> Result<Vec<GpItem>> {
         let mut all = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let mut seen_tokens = std::collections::HashSet::new();
         let mut page_id: Option<String> = None;
+        let mut pages = 0usize;
         loop {
             let (items, next) = self.list_page(page_id.as_deref())?;
+            pages += 1;
             for item in items {
                 if seen.insert(item.media_key.clone()) {
                     all.push(item);
                 }
             }
             match next {
-                Some(tok) => page_id = Some(tok),
-                None => break,
+                Some(tok) if !tok.is_empty() && Some(&tok) != page_id.as_ref() => {
+                    if !seen_tokens.insert(tok.clone()) || pages >= 10_000 {
+                        bail!("library pagination loop detected");
+                    }
+                    if all.len() > 1_000_000 {
+                        bail!("library pagination exceeded safety limit");
+                    }
+                    page_id = Some(tok);
+                }
+                _ => break,
             }
         }
         Ok(all)

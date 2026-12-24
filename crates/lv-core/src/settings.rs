@@ -12,7 +12,7 @@ static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 /// `auth_data` is the full credential string expected by the mobile client
 /// (`Email=...\nandroidId=...\nToken=...`) or the marker `cookies:<path>` for
 /// the legacy browser-cookie client. It is a secret: never display or log it.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct GoogleAccount {
     #[serde(default)]
     pub email: String,
@@ -29,6 +29,35 @@ impl GoogleAccount {
     }
 }
 
+impl std::fmt::Debug for GoogleAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleAccount")
+            .field("email", &"<redacted>")
+            .field("auth_data", &"<redacted>")
+            .finish()
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 /// Extract the account email from a mobile credential / auth response blob.
 /// Looks for `Email=...` / `email=...` lines (also `&`-separated).
 pub fn email_from_auth_data(auth_data: &str) -> Option<String> {
@@ -38,19 +67,19 @@ pub fn email_from_auth_data(auth_data: &str) -> Option<String> {
             continue;
         };
         if key.trim().eq_ignore_ascii_case("email") {
-            let value = value.trim();
+            let value = percent_decode(value.trim());
             if value.contains('@')
                 && value.len() <= 254
                 && !value.chars().any(|c| c.is_whitespace() || c.is_control())
             {
-                return Some(value.to_string());
+                return Some(value);
             }
         }
     }
     None
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default)]
     pub folders: Vec<PathBuf>,
@@ -112,6 +141,24 @@ pub struct AppSettings {
     /// (e.g. `gotohp_path`, `delete_after_upload`).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl std::fmt::Debug for AppSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSettings")
+            .field("folders", &self.folders)
+            .field("google_accounts", &self.google_accounts)
+            .field("active_google_account", &"<redacted>")
+            .field("google_auth_data", &"<redacted>")
+            .field("view_mode", &self.view_mode)
+            .field("theme_mode", &self.theme_mode)
+            .field("theme_name", &self.theme_name)
+            .field("video_quality", &self.video_quality)
+            .field("temp_dir", &self.temp_dir)
+            .field("downloads_dir", &self.downloads_dir)
+            .field("background_url", &self.background_url)
+            .finish()
+    }
 }
 
 fn default_background_source() -> String {
@@ -222,10 +269,29 @@ impl AppSettings {
 
     pub fn load(data_dir: &Path) -> Self {
         let path = Self::settings_path(data_dir);
-        let Ok(bytes) = std::fs::read(&path) else {
-            return Self::default();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) => {
+                lv_log::error(
+                    "settings",
+                    &format!("failed to read settings file: {e}"),
+                );
+                return Self::default();
+            }
         };
-        let mut settings: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        let mut settings: Self = match serde_json::from_slice(&bytes) {
+            Ok(s) => s,
+            Err(e) => {
+                lv_log::error(
+                    "settings",
+                    &format!("settings file is corrupt; preserving it and using defaults: {e}"),
+                );
+                let backup = data_dir.join("settings.json.corrupt");
+                let _ = std::fs::write(&backup, &bytes);
+                return Self::default();
+            }
+        };
         let needs_migration = settings.has_plaintext_credentials()
             || !settings.google_auth_data.trim().is_empty()
             || !settings.google_cookies_path.trim().is_empty();
@@ -234,7 +300,12 @@ impl AppSettings {
         if needs_migration {
             // Persist the encrypted/migrated form immediately so legacy
             // plaintext credentials do not remain on disk.
-            let _ = settings.save(data_dir);
+            if let Err(e) = settings.save(data_dir) {
+                lv_log::error(
+                    "settings",
+                    &format!("failed to persist migrated settings: {e}"),
+                );
+            }
         }
         settings
     }
@@ -255,8 +326,14 @@ impl AppSettings {
         }
         // On failure keep the encrypted value intact: a later save must not
         // overwrite it with an empty string or double-encrypt it.
-        if let Ok(plain) = credentials::decrypt(data_dir, value) {
-            *value = plain;
+        match credentials::decrypt(data_dir, value) {
+            Ok(plain) => *value = plain,
+            Err(e) => {
+                lv_log::warn(
+                    "settings",
+                    &format!("could not decrypt stored account credential: {e}"),
+                );
+            }
         }
     }
 
@@ -347,27 +424,8 @@ impl AppSettings {
         let path = Self::settings_path(data_dir);
         let encrypted = self.encrypted_copy(data_dir)?;
         let json = serde_json::to_string_pretty(&encrypted)?;
-        // Credentials live in settings.json; keep it owner-only on Unix.
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let mut opts = std::fs::OpenOptions::new();
-            opts.create(true).write(true).truncate(true).mode(0o600);
-            let mut file = opts
-                .open(&path)
-                .with_context(|| format!("failed to write {}", path.display()))?;
-            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-            file.write_all(json.as_bytes())
-                .with_context(|| format!("failed to write {}", path.display()))?;
-            file.flush()
-                .with_context(|| format!("failed to write {}", path.display()))?;
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::write(&path, json)
-                .with_context(|| format!("failed to write {}", path.display()))?;
-        }
+        write_atomic(&path, json.as_bytes())
+            .with_context(|| format!("failed to write {}", path.display()))?;
         Ok(())
     }
 
@@ -495,6 +553,81 @@ impl AppSettings {
             PathBuf::from(configured)
         }
     }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("settings.json");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_file_name(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        nonce
+    ));
+    let result = (|| -> Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp)
+            .with_context(|| format!("failed to create {}", tmp.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        file.write_all(bytes)
+            .with_context(|| format!("failed to write {}", tmp.display()))?;
+        file.flush()
+            .with_context(|| format!("failed to flush {}", tmp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to sync {}", tmp.display()))?;
+        drop(file);
+
+        #[cfg(unix)]
+        {
+            std::fs::rename(&tmp, path)
+                .with_context(|| format!("failed to replace {}", path.display()))?;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows::Win32::Storage::FileSystem::{
+                MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            };
+            use windows::core::PCWSTR;
+            let from: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
+            let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            unsafe {
+                MoveFileExW(
+                    PCWSTR(from.as_ptr()),
+                    PCWSTR(to.as_ptr()),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+                .map_err(|e| anyhow::anyhow!("failed to replace settings file: {e}"))?;
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(&tmp, path)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[cfg(test)]

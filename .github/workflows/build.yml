@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-${{ github.ref }}-${{ github.event_name }}-${{ inputs.publish_tag }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   test:
@@ -41,8 +41,11 @@ jobs:
       - name: Install Inno Setup
         shell: pwsh
         run: choco install innosetup -y --no-progress
-      - name: Build portable package and installer (unsigned)
+      - name: Build portable package and installer
         shell: pwsh
+        env:
+          GPDC_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          GPDC_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CERT_PFX_PASSWORD }}
         run: ./scripts/package-windows.ps1 -Arch x64 -Installer
       - name: Upload executable artifacts
         uses: actions/upload-artifact@v4
