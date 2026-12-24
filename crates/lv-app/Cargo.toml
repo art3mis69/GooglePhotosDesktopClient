@@ -19,7 +19,7 @@ gpui = "0.3.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }
 smallvec = "1"
 async-channel = "2"
-ureq = { version = "2", features = ["gzip"] }
+ureq = { version = "3", features = ["gzip"] }
 chrono = "0.4"
 getrandom = "0.4"
 
