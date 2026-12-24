@@ -18,27 +18,30 @@ pull requests from others.
 
 What is configured in the repository:
 
-- **`.github/CODEOWNERS`** assigns every file to the owner. Replace
-  `@YOUR_GITHUB_USERNAME` with your real GitHub handle before enabling the
-  branch protection (or run the setup script with `-UpdateCodeowners`).
-- **Branch protection on `main`**: pull requests are required, one approval
-  from the code owner is required, the `Test workspace` and
-  `Build Windows x64 portable + installer` checks must pass, only the owner may
-  push, and force pushes/deletions are blocked.
+- **`.github/CODEOWNERS`** assigns every file to the owner (`@art3mis69`).
+- **Ruleset on `main`** (`.github/rulesets/protect-main.json`): direct pushes
+  to `main` are blocked for everyone (empty bypass list), changes must go
+  through a pull request, the `Test workspace` and
+  `Build Windows x64 portable + installer` checks must pass, review
+  conversations must be resolved, and force pushes/deletions are blocked.
+  Requested approvals are `0` because this is a solo-maintainer repository —
+  unlike classic branch protection, GitHub does not let the owner approve their
+  own PRs, so requiring approvals would deadlock merges. The owner still cannot
+  bypass checks or push directly.
+- **Auto-delete head branches**: enabled, so Dependabot and contributor
+  branches are deleted automatically after pull request merge.
 
-Apply the branch protection once from the repository owner's machine (requires
-the [GitHub CLI](https://cli.github.com/) and admin access):
+Apply/update the ruleset and repository settings once from the owner's machine
+(requires the [GitHub CLI](https://cli.github.com/) and admin access):
 
 ```powershell
-./scripts/setup-github-protection.ps1 -Owner <your-github-handle> -UpdateCodeowners
-# then commit the updated .github/CODEOWNERS
+./scripts/setup-github-protection.ps1 -Owner art3mis69
 ```
 
-The same settings can be applied manually in GitHub under
-**Settings → Branches/Rules** for `main` (and **Settings → Collaborators**).
-Keep the branch protection's "Require review from Code Owners" enabled so
-external PRs need the owner's approval. The owner remains a repository admin,
-so the owner can still merge their own PRs; the rules block everyone else.
+The same ruleset can be imported manually from
+`.github/rulesets/protect-main.json` under **Settings → Rules → New ruleset →
+Import a ruleset**, and auto-delete can be enabled under
+**Settings → General → Pull Requests → Automatically delete head branches**.
 
 Important GitHub permission notes:
 

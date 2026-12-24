@@ -37,7 +37,7 @@ pub(crate) fn encrypt(data_dir: &Path, plaintext: &str) -> Result<String> {
     let sealing = LessSafeKey::new(unbound);
 
     let mut nonce_bytes = [0u8; ring::aead::NONCE_LEN];
-    getrandom::getrandom(&mut nonce_bytes)
+    getrandom::fill(&mut nonce_bytes)
         .map_err(|e| anyhow!("failed to generate credential nonce: {e:?}"))?;
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
 
@@ -122,7 +122,7 @@ fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
     }
 
     let mut key = [0u8; KEY_LEN];
-    getrandom::getrandom(&mut key)
+    getrandom::fill(&mut key)
         .map_err(|e| anyhow!("failed to generate credential key: {e:?}"))?;
     let stored = platform_protect(&key).context("failed to protect credential key")?;
 

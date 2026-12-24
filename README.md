@@ -124,6 +124,7 @@ gphotos-desktop --portable
 ## CI and GitHub releases
 - **`.github/workflows/build.yml` — Build Windows executable:** runs the workspace tests and builds the Windows x64 portable ZIP + Inno Setup installer on pushes to `main`, pull requests, and manual dispatch. The executable, helper, ZIP, and installer are uploaded as workflow artifacts. To attach the Windows ZIP and installer to a GitHub Release, run this workflow manually with `publish_tag` set to the release tag (for example `v0.1.0`) — useful when only the Windows build is wanted.
 - **`.github/workflows/release.yml` — Release builds:** builds Windows (x64/ARM64), macOS (Intel/Apple Silicon), and Linux (x64/arm64) packages. A GitHub Release is created/updated automatically when a tag starting with `v` is pushed (for example `v0.1.0`), or manually via **Actions → Release builds → Run workflow** with `publish_tag` set to the release tag. Artifacts are attached to the release; without `publish_tag` a manual run only builds downloadable workflow artifacts.
+- **Dependabot** checks Cargo dependencies and GitHub Actions daily at 00:00 GMT with a 7-day cooldown for new releases; security updates are not delayed. Head branches are deleted automatically after PR merge.
 - Optional signing secrets (`WINDOWS_CERT_PFX_*`, `MACOS_*`, `APPLE_*`) are passed to the packaging scripts when configured; otherwise builds are unsigned. See [SIGNING.md](SIGNING.md).
 - Binaries are never committed to the repository; `/target`, `/dist`, executables, installers, archives, logs, and databases are ignored.
 
