@@ -1244,6 +1244,45 @@ struct ContextMenuState {
     bulk_open: bool,
 }
 
+/// Write a file via a private `.part` sibling, then atomically promote it to a
+/// unique destination name. Prevents callers from seeing partially written files
+/// and reduces collisions between concurrent downloads.
+fn write_unique_file_atomic<F>(dir: &Path, name: &str, write: F) -> Result<PathBuf, String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        return Err(format!("could not create download folder: {e}"));
+    }
+    let part = dir.join(format!(".{}.{}.part", name, random_hex(8)));
+    let result = (|| -> Result<PathBuf, String> {
+        write(&part)?;
+        for _ in 0..100 {
+            let dest = unique_path(dir, name);
+            match std::fs::hard_link(&part, &dest) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&part);
+                    return Ok(dest);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => {
+                    if dest.exists() {
+                        continue;
+                    }
+                    std::fs::rename(&part, &dest)
+                        .map_err(|e| format!("could not finalize {name}: {e}"))?;
+                    return Ok(dest);
+                }
+            }
+        }
+        Err("could not choose a unique destination name".to_string())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
+}
+
 fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let candidate = dir.join(name);
     if !candidate.exists() {
@@ -4912,7 +4951,7 @@ impl LocalViewApp {
         if !name.contains('.') {
             name.push_str(if item.is_video { ".mp4" } else { ".jpg" });
         }
-        let dest = unique_path(&self.downloads_dir(), &name);
+        let dir = self.downloads_dir();
         self.status_text = format!("Saving {name}â€¦").into();
         self.status_is_error = false;
         if let Some(v) = self.viewer.as_mut() {
@@ -4921,18 +4960,16 @@ impl LocalViewApp {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let dest_bg = dest.clone();
             let result = cx
                 .background_spawn(async move {
-                    if let Some(parent) = dest_bg.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    download_cloud_to_file(&item, &dest_bg, &client)
+                    write_unique_file_atomic(&dir, &name, |part| {
+                        download_cloud_to_file(&item, part, &client).map_err(|e| e.to_string())
+                    })
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok(dest) => {
                         app.status_text = format!("Saved to {}", dest.display()).into();
                         app.status_is_error = false;
                     }
@@ -6171,7 +6208,7 @@ impl LocalViewApp {
             WallItem::Local(m) => sanitize_filename(&m.file_name()),
             WallItem::Cloud { item, .. } => cloud_file_name(item),
         };
-        let dest = unique_path(&self.downloads_dir(), &name);
+        let dir = self.downloads_dir();
         let client = match &wall_item {
             WallItem::Cloud { account, .. } => self.account_client(account),
             WallItem::Local(_) => None,
@@ -6180,36 +6217,31 @@ impl LocalViewApp {
         self.status_is_error = false;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let dest_bg = dest.clone();
-            let result: Result<(), String> = cx
+            let result: Result<PathBuf, String> = cx
                 .background_spawn(async move {
-                    if let Some(parent) = dest_bg.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let res: Result<(), String> = match wall_item {
-                        WallItem::Local(m) => {
-                            if m.path == dest_bg {
-                                Ok(())
-                            } else {
-                                std::fs::copy(&m.path, &dest_bg)
-                                    .map(|_| ())
+                    write_unique_file_atomic(&dir, &name, |part| {
+                        let res: Result<(), String> = match wall_item {
+                            WallItem::Local(m) => {
+                                if m.path == part {
+                                    Ok(())
+                                } else {
+                                    std::fs::copy(&m.path, part)
+                                        .map(|_| ())
+                                        .map_err(|e| format!("{e}"))
+                                }
+                            }
+                            WallItem::Cloud { item, .. } => {
+                                download_cloud_to_file(&item, part, &client)
                                     .map_err(|e| format!("{e}"))
                             }
-                        }
-                        WallItem::Cloud { item, .. } => {
-                            download_cloud_to_file(&item, &dest_bg, &client)
-                                .map_err(|e| format!("{e}"))
-                        }
-                    };
-                    if res.is_err() {
-                        let _ = std::fs::remove_file(&dest_bg);
-                    }
-                    res
+                        };
+                        res
+                    })
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok(dest) => {
                         app.status_text = format!("Downloaded to {}", dest.display()).into();
                         app.status_is_error = false;
                     }
@@ -6246,22 +6278,15 @@ impl LocalViewApp {
             WallItem::Cloud { account, item } => {
                 let client = self.account_client(&account);
                 let name = cloud_file_name(&item);
-                let dest = unique_path(&self.downloads_dir(), &name);
+                let dir = self.downloads_dir();
                 self.set_status(format!("Preparing file location for {name}â€¦"), false, cx);
                 cx.spawn(async move |this, cx| {
-                    let dest_bg = dest.clone();
                     let result: Result<PathBuf, String> = cx
                         .background_spawn(async move {
-                            if let Some(parent) = dest_bg.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
-                            let res = download_cloud_to_file(&item, &dest_bg, &client)
-                                .map(|_| dest_bg.clone())
-                                .map_err(|e| format!("{e}"));
-                            if res.is_err() {
-                                let _ = std::fs::remove_file(&dest_bg);
-                            }
-                            res
+                            write_unique_file_atomic(&dir, &name, |part| {
+                                download_cloud_to_file(&item, part, &client)
+                                    .map_err(|e| format!("{e}"))
+                            })
                         })
                         .await;
                     let _ = this.update(cx, |app, cx| {
@@ -6364,27 +6389,25 @@ impl LocalViewApp {
                     "Bulk download {}/{total}: {name}",
                     i + 1
                 )));
-                let dest = unique_path(&dir_bg, &name);
-                let res = match job {
-                    BulkWJob::Local { path, .. } => {
-                        if path == dest {
-                            Ok(())
-                        } else {
-                            std::fs::copy(&path, &dest)
-                                .map(|_| ())
-                                .map_err(|e| e.to_string())
+                let dest = write_unique_file_atomic(&dir_bg, &name, |part| {
+                    match &job {
+                        BulkWJob::Local { path, .. } => {
+                            if *path == part {
+                                Ok(())
+                            } else {
+                                std::fs::copy(path, part)
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string())
+                            }
+                        }
+                        BulkWJob::Cloud { item, client, .. } => {
+                            download_cloud_to_file(item, part, client).map_err(|e| e.to_string())
                         }
                     }
-                    BulkWJob::Cloud { item, client, .. } => {
-                        download_cloud_to_file(&item, &dest, &client).map_err(|e| e.to_string())
-                    }
-                };
-                match res {
-                    Ok(()) => ok += 1,
-                    Err(_) => {
-                        failed += 1;
-                        let _ = std::fs::remove_file(&dest);
-                    }
+                });
+                match dest {
+                    Ok(_) => ok += 1,
+                    Err(_) => failed += 1,
                 }
             }
             let msg = if failed == 0 {

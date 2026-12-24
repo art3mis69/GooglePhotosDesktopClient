@@ -400,6 +400,7 @@ impl StreamProxy {
                 return Err(e).context("failed to spawn stream proxy listener");
             }
         };
+        ACTIVE_PROXIES.fetch_add(1, Ordering::SeqCst);
         Ok(Self {
             shared,
             port,
@@ -465,6 +466,9 @@ impl StreamProxy {
                 }
                 if let Some(t) = downloader {
                     let _ = t.join();
+                }
+                if ACTIVE_PROXIES.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    sq_cache_clear();
                 }
                 remove_temp_with_retry(&path);
             });
@@ -1208,6 +1212,14 @@ fn fetch_segment_body(
 type SqBodyCache = Mutex<(std::collections::HashMap<String, bytes::Bytes>, usize)>;
 
 const SQ_CACHE_MAX_BYTES: usize = 192 * 1024 * 1024;
+static ACTIVE_PROXIES: AtomicUsize = AtomicUsize::new(0);
+
+fn sq_cache_clear() {
+    if let Ok(mut guard) = sq_body_cache().lock() {
+        guard.0.clear();
+        guard.1 = 0;
+    }
+}
 
 fn sq_body_cache() -> &'static SqBodyCache {
     static CACHE: std::sync::OnceLock<SqBodyCache> = std::sync::OnceLock::new();
