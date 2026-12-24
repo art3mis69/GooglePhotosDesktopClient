@@ -25,21 +25,23 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-struct ComGuard;
+struct ComGuard {
+    initialized: bool,
+}
 
 impl ComGuard {
     fn init() -> Self {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        }
-        Self
+        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+        Self { initialized }
     }
 }
 
 impl Drop for ComGuard {
     fn drop(&mut self) {
-        unsafe {
-            CoUninitialize();
+        if self.initialized {
+            unsafe {
+                CoUninitialize();
+            }
         }
     }
 }
@@ -270,16 +272,17 @@ pub fn open_in_default_app(path: &Path) -> Result<()> {
 /// Open Windows Explorer with the given file selected (or the folder itself
 /// when the path is a directory).
 pub fn reveal_in_explorer(path: &Path) -> Result<()> {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let arg = if canonical.is_dir() {
-        format!("\"{}\"", canonical.display())
+    use std::os::windows::process::CommandExt;
+    let raw = path.as_os_str().to_string_lossy();
+    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let mut cmd = std::process::Command::new("explorer.exe");
+    if path.is_dir() {
+        cmd.raw_arg(format!("\"{clean}\""));
     } else {
-        format!("/select,\"{}\"", canonical.display())
-    };
-    std::process::Command::new("explorer.exe")
-        .arg(arg)
-        .spawn()
-        .with_context(|| format!("failed to launch Explorer for {}", canonical.display()))?;
+        cmd.raw_arg(format!("/select,\"{clean}\""));
+    }
+    cmd.spawn()
+        .with_context(|| format!("failed to launch Explorer for {}", path.display()))?;
     Ok(())
 }
 
@@ -358,12 +361,17 @@ impl ShmFrameWriter {
         if needed > bgra.len() || total > SHM_TOTAL_BYTES {
             bail!("frame buffer out of bounds: {width}x{height} ({needed} bytes)");
         }
+        let final_seq = seq.wrapping_mul(2);
+        let locked_seq = final_seq.wrapping_sub(1);
         unsafe {
             let base = self.view.Value as *mut u8;
+            ptr::write_volatile(base as *mut u32, width);
+            ptr::write_volatile(base.add(4) as *mut u32, height);
+            ptr::write_volatile(base.add(8) as *mut u64, locked_seq);
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
             ptr::copy_nonoverlapping(bgra.as_ptr(), base.add(SHM_HEADER_SIZE), needed);
-            ptr::write_unaligned(base as *mut u32, width);
-            ptr::write_unaligned(base.add(4) as *mut u32, height);
-            ptr::write_unaligned(base.add(8) as *mut u64, seq);
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+            ptr::write_volatile(base.add(8) as *mut u64, final_seq);
         }
         Ok(())
     }
@@ -403,7 +411,12 @@ impl ShmFrameReader {
         Ok(Self { handle, view })
     }
 
-    pub fn read_frame(&self, expected_width: u32, expected_height: u32) -> Result<BitmapFrame> {
+    pub fn read_frame(
+        &self,
+        expected_width: u32,
+        expected_height: u32,
+        expected_seq: u64,
+    ) -> Result<BitmapFrame> {
         let needed = (expected_width as usize)
             .checked_mul(expected_height as usize)
             .and_then(|n| n.checked_mul(4))
@@ -416,16 +429,32 @@ impl ShmFrameReader {
         if total > SHM_TOTAL_BYTES {
             bail!("requested frame too large: {expected_width}x{expected_height}");
         }
+        let final_seq = expected_seq.wrapping_mul(2);
         let mut bgra = vec![0u8; needed];
         unsafe {
             let base = self.view.Value as *const u8;
-            ptr::copy_nonoverlapping(base.add(SHM_HEADER_SIZE), bgra.as_mut_ptr(), needed);
+            for _ in 0..4 {
+                let s1 = ptr::read_volatile(base.add(8) as *const u64);
+                let w = ptr::read_volatile(base as *const u32);
+                let h = ptr::read_volatile(base.add(4) as *const u32);
+                if s1 != final_seq || w != expected_width || h != expected_height {
+                    std::thread::yield_now();
+                    continue;
+                }
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+                ptr::copy_nonoverlapping(base.add(SHM_HEADER_SIZE), bgra.as_mut_ptr(), needed);
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+                let s2 = ptr::read_volatile(base.add(8) as *const u64);
+                if s1 == s2 {
+                    return Ok(BitmapFrame {
+                        width: expected_width,
+                        height: expected_height,
+                        bgra,
+                    });
+                }
+            }
         }
-        Ok(BitmapFrame {
-            width: expected_width,
-            height: expected_height,
-            bgra,
-        })
+        bail!("shared frame changed while reading")
     }
 }
 
@@ -551,6 +580,9 @@ impl WasapiOutput {
     /// wait timed out (e.g. output was stopped).
     pub fn write(&mut self, samples: &[f32]) -> Result<bool> {
         let channels = self.channels as usize;
+        if channels == 0 {
+            bail!("invalid audio channel count");
+        }
         let total_frames = samples.len() / channels;
         if total_frames == 0 {
             return Ok(true);
@@ -573,6 +605,9 @@ impl WasapiOutput {
                     .render_client
                     .GetBuffer(frames as u32)
                     .context("IAudioRenderClient::GetBuffer failed")?;
+                if buf_ptr.is_null() {
+                    bail!("IAudioRenderClient::GetBuffer returned a null pointer");
+                }
                 let src =
                     &samples[written * channels..(written + frames) * channels];
                 std::ptr::copy_nonoverlapping(

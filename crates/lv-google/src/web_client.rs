@@ -51,6 +51,9 @@ impl WebClient {
         let client = ClientBuilder::new()
             .cookie_provider(jar)
             .gzip(true)
+            .connect_timeout(std::time::Duration::from_secs(12))
+            .timeout(std::time::Duration::from_secs(45))
+            .redirect(crate::google_https_redirect_policy())
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
             .build()
             .context("failed to build reqwest client")?;
@@ -70,8 +73,13 @@ impl WebClient {
                 e
             })
             .context("GET photos.google.com failed")?;
+        if !resp.status().is_success() {
+            lv_log::warn("api", &format!("photos.google.com returned HTTP {}", resp.status()));
+            anyhow::bail!("photos.google.com returned HTTP {}", resp.status());
+        }
         let final_url = resp.url().clone();
-        let body = resp.text().context("reading photos.google.com body")?;
+        let body = read_text_limited(resp, 8 * 1024 * 1024)
+            .context("reading photos.google.com body")?;
 
         let doc = Html::parse_document(&body);
         let sel = Selector::parse(r#"script[data-id="_gd"]"#)
@@ -85,7 +93,7 @@ impl WebClient {
 
         // Strip "window.WIZ_global_data = " prefix and trailing ";"
         let json_start = script.find('{').context("WIZ_global_data has no JSON object")?;
-        let json_str = script[json_start..].trim_end_matches(';').trim();
+        let json_str = script[json_start..].trim().trim_end_matches(';').trim();
         let map: HashMap<String, Value> =
             serde_json::from_str(json_str).context("failed to parse WIZ_global_data JSON")?;
 
@@ -152,7 +160,7 @@ impl WebClient {
             lv_log::warn("api", &format!("batchexecute returned HTTP {}", resp.status()));
             bail!("batchexecute returned HTTP {}", resp.status());
         }
-        resp.text()
+        read_text_limited(resp, 64 * 1024 * 1024)
             .map_err(|e| {
                 lv_log::error("api", &format!("reading batchexecute response failed: {e}"));
                 e
@@ -261,16 +269,19 @@ impl GphotosClient for WebClient {
 
         // Strip any existing suffix parameters
         let base = strip_url_params(base_url);
-        if is_video {
-            Ok(format!("{base}=dv"))
+        let url = if is_video {
+            format!("{base}=dv")
         } else {
             // Prefer the direct download_url at [1] if present, otherwise derive from base_url.
             let dl_url = data.get(1).and_then(|v| v.as_str());
             match dl_url {
-                Some(u) if !u.is_empty() => Ok(u.to_string()),
-                _ => Ok(format!("{base}=d")),
+                Some(u) if !u.is_empty() => u.to_string(),
+                _ => format!("{base}=d"),
             }
-        }
+        };
+        crate::validate_google_url(&url)
+            .context("untrusted download URL in Google Photos response")?;
+        Ok(url)
     }
 }
 
@@ -278,14 +289,44 @@ impl GphotosClient for WebClient {
 // Cookie loading (Netscape cookies.txt format)
 // ---------------------------------------------------------------------------
 
+fn read_text_limited(
+    resp: reqwest::blocking::Response,
+    max_bytes: u64,
+) -> Result<String> {
+    use std::io::Read as _;
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes {
+            bail!("response is too large ({len} bytes)");
+        }
+    }
+    let mut text = String::new();
+    resp.take(max_bytes.saturating_add(1))
+        .read_to_string(&mut text)
+        .context("reading response body")?;
+    if text.len() as u64 > max_bytes {
+        bail!("response is too large");
+    }
+    Ok(text)
+}
+
 fn load_cookies_into_jar(path: &Path, jar: &Jar) -> Result<()> {
     let content = fs::read_to_string(path)
         .with_context(|| format!("failed to read cookies file {}", path.display()))?;
 
     let mut loaded = 0usize;
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    for raw_line in content.lines() {
+        let mut line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // Netscape exports mark HttpOnly cookies with "#HttpOnly_".
+        if let Some(rest) = line.strip_prefix("#HttpOnly_") {
+            line = rest;
+        } else if line.starts_with('#') {
             continue;
         }
         // Netscape format: domain\tflag\tpath\tsecure\texpiry\tname\tvalue
@@ -294,13 +335,38 @@ fn load_cookies_into_jar(path: &Path, jar: &Jar) -> Result<()> {
             continue;
         }
         let domain = parts[0].trim_start_matches('.');
-        let _path_field = parts[2];
-        let name = parts[5];
+        let domain_lower = domain.to_ascii_lowercase();
+        if !(domain_lower == "google.com"
+            || domain_lower.ends_with(".google.com")
+            || domain_lower == "googleusercontent.com"
+            || domain_lower.ends_with(".googleusercontent.com"))
+        {
+            continue;
+        }
+        let path = if parts[2].trim().is_empty() {
+            "/"
+        } else {
+            parts[2].trim()
+        };
+        let secure = parts[3].trim().eq_ignore_ascii_case("true");
+        let expiry: i64 = parts[4].trim().parse().unwrap_or(0);
+        if expiry > 0 && expiry < now {
+            continue;
+        }
+        let name = parts[5].trim();
         let value = parts[6];
+        if name.is_empty() {
+            continue;
+        }
 
-        // Build a minimal Set-Cookie string and add it to the jar.
-        let cookie_str = format!("{name}={value}; Domain={domain}; Path=/");
-        let url_str = format!("https://{domain}/");
+        let mut cookie_str = format!("{name}={value}; Domain={domain}; Path={path}");
+        if secure {
+            cookie_str.push_str("; Secure");
+        }
+        if expiry > 0 {
+            cookie_str.push_str(&format!("; Max-Age={}", expiry - now));
+        }
+        let url_str = format!("https://{domain}{path}");
         if let Ok(url) = url_str.parse::<reqwest::Url>() {
             jar.add_cookie_str(&cookie_str, &url);
             loaded += 1;
@@ -336,15 +402,27 @@ fn parse_library_item(d: &Value) -> Option<GpItem> {
     }
 
     let thumb_url_raw = d.pointer("/1/0")?.as_str()?;
-    let base_url = strip_url_params(thumb_url_raw).to_string();
+    let base_url = crate::validate_google_url(strip_url_params(thumb_url_raw))
+        .ok()?
+        .to_string();
 
-    let width = d.pointer("/1/1").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    let height = d.pointer("/1/2").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let width = d
+        .pointer("/1/1")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        .min(u32::MAX as u64) as u32;
+    let height = d
+        .pointer("/1/2")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        .min(u32::MAX as u64) as u32;
 
-    // Timestamp: the web API returns microseconds; normalise to seconds.
+    // Timestamp: handle microseconds, milliseconds, and seconds.
     let raw_ts = d.get(2).and_then(|v| v.as_i64()).unwrap_or(0);
-    let timestamp = if raw_ts > 1_000_000_000_000 {
+    let timestamp = if raw_ts >= 1_000_000_000_000_000 {
         raw_ts / 1_000_000
+    } else if raw_ts >= 100_000_000_000 {
+        raw_ts / 1_000
     } else {
         raw_ts
     };
@@ -388,10 +466,19 @@ fn parse_library_item(d: &Value) -> Option<GpItem> {
 /// Strip the `=...` parameter suffix from a Google CDN URL.
 /// E.g. `https://lh3.googleusercontent.com/p/ABC=w256-h256` → `https://lh3.googleusercontent.com/p/ABC`
 pub fn strip_url_params(url: &str) -> &str {
-    if let Some(pos) = url.rfind('=') {
-        // Only strip if what follows looks like a parameter (letters, digits, hyphens)
-        let suffix = &url[pos + 1..];
-        if suffix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    let boundary = url.find(['?', '#']);
+    let base = match boundary {
+        Some(i) => &url[..i],
+        None => url,
+    };
+    if let Some(pos) = base.rfind('=') {
+        // Only strip a path suffix like "=w256-h256", never query parameters.
+        let suffix = &base[pos + 1..];
+        if !suffix.is_empty()
+            && suffix
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
             return &url[..pos];
         }
     }

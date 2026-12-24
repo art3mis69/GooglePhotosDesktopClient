@@ -11,5 +11,8 @@ pub use layout::{
     BAND_HEIGHT, MAX_ASPECT, MIN_ASPECT, MonthAnchor, PlacedTile, WallLayout, compute_wall_layout,
     visible_band_range,
 };
-pub use media::{MediaItem, MediaKind, MonthKey, is_supported_media, media_kind_for_path, scan_folder};
+pub use media::{
+    MediaItem, MediaKind, MonthKey, is_supported_media, media_kind_for_path, scan_folder,
+    scan_folder_checked,
+};
 pub use settings::{AppSettings, GoogleAccount};

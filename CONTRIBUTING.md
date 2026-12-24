@@ -45,10 +45,10 @@ Import a ruleset**, and auto-delete can be enabled under
 
 Important GitHub permission notes:
 
-- Only give other people **read** access. Anyone with **write** or **triage**
-  access can merge or close other people's pull requests on GitHub; no
-  repository file or workflow can prevent that. The setup script warns if it
-  finds collaborators with write access.
+- Only give other people **read** access. Anyone with **write** access can
+  merge or close other people's pull requests (triage can manage/close
+  issues/PRs but cannot merge); no repository file or workflow can prevent
+  that. The setup script warns if it finds collaborators with write access.
 - PR authors can close their own PRs, and GitHub does not allow disabling
   that. External contributors are not given write access, so they cannot close
   anyone else's PR.

@@ -200,11 +200,11 @@ const MINIMAL_DARK: Palette = Palette {
     gold_dim: 0x3a3218,
     gold_dim_hover: 0x4a401e,
     success: 0x7fd99a,
-    cloud_badge: 0x1b2a44,
+    cloud_badge: 0x1b2a44ff,
     cloud_fg: 0x9db9ff,
     badge_bg: 0x000000c0,
-    viewer_bg: 0x0a0c10,
-    card_bg: 0x14171c,
+    viewer_bg: 0x0a0c10ff,
+    card_bg: 0x14171cff,
     scrim: 0x050608e6,
     modal_step_bg: 0x171b22,
     alert_bg: 0x182237,
@@ -241,11 +241,11 @@ const MINIMAL_LIGHT: Palette = Palette {
     gold_dim: 0xfdf3d6,
     gold_dim_hover: 0xf9e6ae,
     success: 0x1a8a4f,
-    cloud_badge: 0x1e4384,
+    cloud_badge: 0x1e4384ff,
     cloud_fg: 0x2f62b8,
     badge_bg: 0x111827c0,
-    viewer_bg: 0xf4f5f7,
-    card_bg: 0xffffff,
+    viewer_bg: 0xf4f5f7ff,
+    card_bg: 0xffffffff,
     scrim: 0x0f172acc,
     modal_step_bg: 0xf5f6f8,
     alert_bg: 0xeaf1fd,
@@ -572,12 +572,14 @@ mod tests {
         assert_eq!(ThemeFamily::from_key("apple"), ThemeFamily::MacOs);
         assert_eq!(ThemeFamily::from_key(""), ThemeFamily::Minimal);
         assert_eq!(ThemeFamily::default(), ThemeFamily::Minimal);
-        // Minimal palettes are flat/opaque (no alpha channels).
+        // Minimal surfaces are opaque; card/badge fields use explicit alpha.
         for dark in [true, false] {
             let p = palette_for(ThemeFamily::Minimal, dark);
             assert!(p.surface <= 0x00FF_FFFF);
             assert!(p.surface_2 <= 0x00FF_FFFF);
-            assert!(p.card_bg <= 0x00FF_FFFF);
+            assert_eq!(p.card_bg & 0xFF, 0xFF);
+            assert_eq!(p.viewer_bg & 0xFF, 0xFF);
+            assert_eq!(p.cloud_badge & 0xFF, 0xFF);
         }
         for m in ThemeMode::ALL {
             assert_eq!(ThemeMode::from_key(m.key()), m);

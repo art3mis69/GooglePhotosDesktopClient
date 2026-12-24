@@ -192,11 +192,21 @@ pub fn measure_network_mbps(manifest: &str) -> Option<f64> {
     order.sort_by_key(|&i| std::cmp::Reverse(rep.seg_lens.get(i).copied().unwrap_or(0)));
     for i in order {
         let url = &rep.seg_urls[i];
+        if crate::validate_google_url(url).is_err() {
+            break;
+        }
         let Ok(resp) = client.get(url).send() else { break };
         if !resp.status().is_success() {
             break;
         }
-        let Ok(body) = resp.bytes() else { break };
+        let remaining = SPEED_TEST_BYTES.saturating_sub(read_total);
+        if remaining == 0 {
+            break;
+        }
+        let mut body = Vec::with_capacity(remaining.min(256 * 1024));
+        if resp.take(remaining as u64).read_to_end(&mut body).is_err() {
+            break;
+        }
         read_total += body.len();
         if read_total >= SPEED_TEST_BYTES || t0.elapsed() > Duration::from_secs(8) {
             break;
@@ -227,6 +237,7 @@ impl StreamProxy {
     /// Like [`StreamProxy::start`], but creates the temp file in `temp_dir`
     /// (defaults to the system temp directory when `None`).
     pub fn start_in(source: HttpSource, temp_dir: Option<&Path>) -> Result<Self> {
+        crate::validate_google_url(&source.url).context("refusing untrusted stream source URL")?;
         let (shared, temp_path) = setup_shared(temp_dir)?;
         let dl_shared = Arc::clone(&shared);
         let dl_path = temp_path.clone();
@@ -297,14 +308,20 @@ impl StreamProxy {
         if chunks.is_empty() {
             bail!("DASH manifest contains no segments");
         }
-        let total = init.len() as u64 + chunks.iter().map(|c| c.expected_len).sum::<u64>();
+        let total = chunks.iter().try_fold(init.len() as u64, |acc, c| {
+            acc.checked_add(c.expected_len)
+        }).ok_or_else(|| anyhow::anyhow!("DASH stream size overflow"))?;
+        if total > 100 * 1024 * 1024 * 1024 {
+            bail!("DASH stream is unreasonably large");
+        }
 
         // Byte range of every chunk in the assembled file.
         let mut bounds = Vec::with_capacity(chunks.len());
         let mut off = init.len() as u64;
         for c in &chunks {
-            bounds.push((off, off + c.expected_len));
-            off += c.expected_len;
+            let end = off.checked_add(c.expected_len).ok_or_else(|| anyhow::anyhow!("DASH chunk offset overflow"))?;
+            bounds.push((off, end));
+            off = end;
         }
 
         let (shared, temp_path) = setup_shared(temp_dir)?;
@@ -407,13 +424,23 @@ impl StreamProxy {
             p.error.get_or_insert_with(|| "stream stopped".into());
         }
         self.shared.cond.notify_all();
-        if let Some(t) = self.listener_thread.take() {
-            let _ = t.join();
-        }
-        if let Some(t) = self.download_thread.take() {
-            let _ = t.join();
-        }
-        remove_temp_with_retry(&self.temp_path);
+        // Never block the UI thread joining network workers; clean up in the
+        // background. Startup stale-temp cleanup is a fallback if the process
+        // exits before the cleanup thread finishes.
+        let listener = self.listener_thread.take();
+        let downloader = self.download_thread.take();
+        let path = self.temp_path.clone();
+        let _ = thread::Builder::new()
+            .name("lv-stream-cleanup".into())
+            .spawn(move || {
+                if let Some(t) = listener {
+                    let _ = t.join();
+                }
+                if let Some(t) = downloader {
+                    let _ = t.join();
+                }
+                remove_temp_with_retry(&path);
+            });
     }
 }
 
@@ -507,6 +534,7 @@ fn download_impl(shared: &Shared, path: &std::path::Path, source: &HttpSource) -
     let client = reqwest::blocking::Client::builder()
         .user_agent(PROXY_USER_AGENT)
         .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(300))
         .build()
         .context("failed to build streaming HTTP client")?;
     let mut req = client.get(&source.url);
@@ -551,6 +579,12 @@ fn download_impl(shared: &Shared, path: &std::path::Path, source: &HttpSource) -
         shared.cond.notify_all();
     }
     let _ = file.flush();
+    if let Some(expected) = total {
+        let actual = shared.progress.lock().unwrap().downloaded;
+        if actual != expected {
+            bail!("stream download ended early ({actual} of {expected} bytes)");
+        }
+    }
     Ok(())
 }
 
@@ -681,7 +715,7 @@ fn synth_timeline(seg_urls: &[String]) -> Vec<TimelineEntry> {
         for url in seg_urls {
             let dur = sq_segment_dur_ms(url)?;
             out.push(TimelineEntry { start, dur });
-            start += dur;
+            start = start.saturating_add(dur);
         }
         Some(out)
     };
@@ -707,16 +741,19 @@ fn parse_timeline(block: &str, timescale: u64, max_entries: usize) -> Vec<Timeli
         if d == 0 {
             continue;
         }
-        for k in 0..=r.min(max_entries as u64) {
+        let repeat = r.min(max_entries.saturating_sub(1) as u64).saturating_add(1);
+        let dur = d.saturating_mul(1000) / ts;
+        for k in 0..repeat {
+            let off = k.saturating_mul(d);
             out.push(TimelineEntry {
-                start: (start + k * d) * 1000 / ts,
-                dur: d * 1000 / ts,
+                start: start.saturating_add(off).saturating_mul(1000) / ts,
+                dur,
             });
             if out.len() >= max_entries {
                 break;
             }
         }
-        prev_end = start + (r + 1) * d;
+        prev_end = start.saturating_add(repeat.saturating_mul(d));
     }
     out
 }
@@ -729,7 +766,7 @@ fn range_len(rel: &str) -> Option<u64> {
     if end < start {
         return None;
     }
-    Some(end - start + 1)
+    end.checked_sub(start)?.checked_add(1)
 }
 
 impl DashManifest {
@@ -1090,6 +1127,7 @@ fn fetch_segment_body(
     url: &str,
     attempts: usize,
 ) -> Result<bytes::Bytes> {
+    crate::validate_google_url(url).context("refusing untrusted segment URL")?;
     let mut last_err: Option<anyhow::Error> = None;
     for attempt in 0..attempts.max(1) {
         match client.get(url).send() {
@@ -1153,27 +1191,36 @@ fn sq_cache_put(url: &str, body: bytes::Bytes) {
 fn top_boxes(data: &[u8]) -> Vec<([u8; 4], usize, usize)> {
     let mut out = Vec::new();
     let mut pos = 0usize;
-    while pos + 8 <= data.len() {
+    while pos.checked_add(8).is_some_and(|p| p <= data.len()) {
         let size32 = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
         let mut typ = [0u8; 4];
         typ.copy_from_slice(&data[pos + 4..pos + 8]);
         let (size, header) = if size32 == 1 {
-            if pos + 16 > data.len() {
+            let Some(hdr_end) = pos.checked_add(16) else { break };
+            if hdr_end > data.len() {
                 break;
             }
             let mut s = [0u8; 8];
             s.copy_from_slice(&data[pos + 8..pos + 16]);
-            (u64::from_be_bytes(s) as usize, 16)
+            let size64 = u64::from_be_bytes(s);
+            if size64 > usize::MAX as u64 {
+                break;
+            }
+            (size64 as usize, 16usize)
         } else if size32 == 0 {
             (data.len() - pos, 8)
         } else {
             (size32, 8)
         };
-        if size < header || pos + size > data.len() {
+        if size < header {
             break;
         }
-        out.push((typ, pos, pos + size));
-        pos += size;
+        let Some(end) = pos.checked_add(size) else { break };
+        if end > data.len() {
+            break;
+        }
+        out.push((typ, pos, end));
+        pos = end;
     }
     out
 }
@@ -1210,7 +1257,8 @@ fn child_boxes(data: &[u8]) -> Vec<([u8; 4], usize, usize)> {
     }
     top_boxes(&data[header..])
         .into_iter()
-        .map(|(t, s, e)| (t, s + header, e + header))
+        .filter_map(|(t, s, e)| Some((t, s.checked_add(header)?, e.checked_add(header)?)))
+        .filter(|(_, s, e)| *s <= data.len() && *e <= data.len())
         .collect()
 }
 
@@ -1641,6 +1689,7 @@ fn segment_client() -> Result<reqwest::blocking::Client> {
 }
 
 fn fetch_bytes(client: &reqwest::blocking::Client, url: &str, attempts: usize) -> Result<Vec<u8>> {
+    crate::validate_google_url(url).context("refusing untrusted stream URL")?;
     let mut last_err = None;
     for attempt in 0..attempts.max(1) {
         match client.get(url).send() {
@@ -1695,7 +1744,7 @@ fn dash_download_loop(
         let c = client.clone();
         let t = tx.clone();
         *in_flight += 1;
-        let _ = thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("lv-dash-fetch".into())
             .spawn(move || {
                 let t0 = std::time::Instant::now();
@@ -1720,6 +1769,10 @@ fn dash_download_loop(
                 }
                 let _ = t.send((idx, res));
             });
+        if spawned.is_err() {
+            *in_flight = in_flight.saturating_sub(1);
+            let _ = tx.send((idx, Err(anyhow::anyhow!("failed to spawn fragment fetch worker"))));
+        }
     };
 
     // Fetch the last chunks first so the player's tail probe succeeds
@@ -1773,6 +1826,10 @@ fn dash_download_loop(
                 chunk.seq
             )
         })?;
+        const MAX_DASH_CHUNK_BYTES: u64 = 256 * 1024 * 1024;
+        if chunk.expected_len > MAX_DASH_CHUNK_BYTES {
+            bail!("DASH fragment is unreasonably large ({} bytes)", chunk.expected_len);
+        }
         let expected = chunk.expected_len as usize;
         if bytes.len() != expected {
             if debug {

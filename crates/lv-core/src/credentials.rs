@@ -127,28 +127,85 @@ fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
     let stored = platform_protect(&key).context("failed to protect credential key")?;
 
     let path = key_path(data_dir);
+    // Write the protected key to a private temp file, then atomically publish
+    // it with a non-overwriting hard link so concurrent readers never see a
+    // partially written key file.
+    let tmp = data_dir.join(format!(
+        ".{}.{}.tmp",
+        KEY_FILE,
+        std::process::id()
+    ));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
+    opts.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    match opts.open(&path) {
-        Ok(mut file) => {
-            file.write_all(&stored)
-                .with_context(|| format!("failed to write credential key {}", path.display()))?;
-            file.flush()
-                .with_context(|| format!("failed to write credential key {}", path.display()))?;
-            Ok(key)
+    let write_result = (|| -> Result<()> {
+        let mut file = opts
+            .open(&tmp)
+            .with_context(|| format!("failed to create {}", tmp.display()))?;
+        file.write_all(&stored)
+            .with_context(|| format!("failed to write {}", tmp.display()))?;
+        file.flush()
+            .with_context(|| format!("failed to flush {}", tmp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to sync {}", tmp.display()))?;
+        drop(file);
+        match std::fs::hard_link(&tmp, &path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Another process created the key concurrently; use that one.
+                read_key(data_dir)?
+                    .ok_or_else(|| anyhow!("credential encryption key is missing"))?;
+                Ok(())
+            }
+            Err(_) => {
+                // Filesystems such as FAT/exFAT/network shares may not support
+                // hard links. Fall back to exclusive create without clobbering
+                // an existing key.
+                let mut opts = std::fs::OpenOptions::new();
+                opts.create_new(true).write(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600);
+                }
+                match opts.open(&path) {
+                    Ok(mut file) => {
+                        file.write_all(&stored).with_context(|| {
+                            format!("failed to write credential key {}", path.display())
+                        })?;
+                        file.flush()?;
+                        file.sync_all()?;
+                        Ok(())
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        read_key(data_dir)?
+                            .ok_or_else(|| anyhow!("credential encryption key is missing"))?;
+                        Ok(())
+                    }
+                    Err(e) => Err(e).with_context(|| {
+                        format!("failed to publish credential key {}", path.display())
+                    }),
+                }
+            }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            // Another process created the key concurrently; use that one.
-            read_key(data_dir)?.ok_or_else(|| anyhow!("credential encryption key is missing"))
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    write_result?;
+    if path.exists() && read_key(data_dir)?.is_some() {
+        // If our hard link won, return our generated key; if another process
+        // won the race, read_key currently holds the other key, so verify:
+        // our key is only correct when the published file decrypts to it.
+        let published = read_key(data_dir)?.ok_or_else(|| anyhow!("credential encryption key is missing"))?;
+        if published == key {
+            return Ok(key);
         }
-        Err(e) => Err(e)
-            .with_context(|| format!("failed to create credential key {}", path.display())),
+        return Ok(published);
     }
+    Err(anyhow!("credential encryption key is missing"))
 }
 
 #[cfg(windows)]

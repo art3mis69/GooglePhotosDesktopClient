@@ -147,9 +147,17 @@ pub fn log(level: Level, component: &str, message: &str) {
 fn rotate(logger: &mut Logger) {
     let backup = logger.path.with_extension("log.1");
     let _ = std::fs::remove_file(&backup);
-    let _ = std::fs::rename(&logger.path, &backup);
-    logger.file = open_log_file(&logger.path);
-    logger.size = 0;
+    // Windows cannot rename a file while a handle is open: close it first.
+    let _ = logger.file.take();
+    if std::fs::rename(&logger.path, &backup).is_ok() {
+        logger.file = open_log_file(&logger.path);
+        logger.size = 0;
+    } else {
+        logger.file = open_log_file(&logger.path);
+        logger.size = std::fs::metadata(&logger.path)
+            .map(|m| m.len())
+            .unwrap_or(logger.size);
+    }
 }
 
 pub fn debug(component: &str, message: &str) {
@@ -204,6 +212,15 @@ const SENSITIVE_KEYS: &[&str] = &[
     "ssid",
     "osid",
     "sapisid",
+    "apisid",
+    "sidcc",
+    "nid",
+    "__secure-1psid",
+    "__secure-3psid",
+    "__secure-1pasid",
+    "__secure-3pasid",
+    "__secure-1psidts",
+    "__secure-3psidts",
     "captcha",
     "captcha_token",
     "droidguard",
@@ -250,44 +267,44 @@ fn host_of(url: &str) -> String {
 /// written to logs.
 fn mask_urls(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    let mut rest = input;
+    let lower = input.to_ascii_lowercase();
+    let mut pos = 0usize;
     loop {
         let next = ["https://", "http://"]
             .iter()
-            .filter_map(|s| rest.find(s).map(|i| (i, s.len())))
+            .filter_map(|s| lower[pos..].find(s).map(|i| (pos + i, s.len())))
             .min_by_key(|(i, _)| *i);
         let Some((start, scheme_len)) = next else {
-            out.push_str(rest);
+            out.push_str(&input[pos..]);
             break;
         };
-        out.push_str(&rest[..start]);
-        let after = &rest[start..];
+        out.push_str(&input[pos..start]);
+        let after = &input[start..];
         let end = after
             .char_indices()
             .find(|(i, c)| *i >= scheme_len - 3 && !is_url_char(*c))
             .map(|(i, _)| i)
             .unwrap_or(after.len());
-        // Include a trailing '/' or punctuation that belongs to the URL only
-        // up to characters valid for URLs.
         let mut end = end;
         while end > scheme_len && matches!(after.as_bytes()[end - 1], b'.' | b';' | b':') {
             end -= 1;
         }
         let url = &after[..end];
-        let scheme = if url.starts_with("https://") { "https" } else { "http" };
+        let scheme = if lower[start..].starts_with("https://") {
+            "https"
+        } else {
+            "http"
+        };
         let host = host_of(url);
         if host.is_empty() {
             out.push_str(&format!("{scheme}://<redacted-url>"));
         } else {
             out.push_str(&format!("{scheme}://{host}/<redacted>"));
         }
-        let mut next_rest = &after[end..];
-        // Idempotence: the placeholder from an earlier sanitize pass follows
-        // `https://host/<redacted>` and must not be duplicated.
-        if let Some(stripped) = next_rest.strip_prefix("<redacted>") {
-            next_rest = stripped;
+        pos = start + end;
+        if input[pos..].starts_with("<redacted>") {
+            pos += "<redacted>".len();
         }
-        rest = next_rest;
     }
     out
 }
@@ -561,16 +578,23 @@ fn mask_paths(input: &str) -> String {
             && chars[i + 1] == ':'
             && (chars[i + 2] == '\\' || chars[i + 2] == '/');
         let is_unc = i + 1 < chars.len() && chars[i] == '\\' && chars[i + 1] == '\\';
+        let is_file_url = chars[i] == '/'
+            && i >= 5
+            && chars[i - 5].eq_ignore_ascii_case(&'f')
+            && chars[i - 4].eq_ignore_ascii_case(&'i')
+            && chars[i - 3].eq_ignore_ascii_case(&'l')
+            && chars[i - 2].eq_ignore_ascii_case(&'e')
+            && chars[i - 1] == ':';
         let is_unix_path = chars[i] == '/'
             && i + 1 < chars.len()
             && !chars[i + 1].is_whitespace()
             && !matches!(chars[i + 1], '>' | ')')
-            && !input[i..].starts_with("//") // not after "scheme:"
+            && !(i + 1 < chars.len() && chars[i + 1] == '/') // not "//" or "scheme://"
             && (i == 0 || !chars[i - 1].is_ascii_alphanumeric());
-        if is_drive_path || is_unc || is_unix_path {
+        if is_drive_path || is_unc || is_unix_path || is_file_url {
             // Do not treat URL slashes (already masked) or ratios like 1/2 as paths.
             let prev = if i == 0 { None } else { Some(chars[i - 1]) };
-            if matches!(prev, Some(':') | Some('/')) {
+            if matches!(prev, Some('/')) {
                 out.push(chars[i]);
                 i += 1;
                 continue;
@@ -621,7 +645,8 @@ fn mask_paths(input: &str) -> String {
                 j -= 1;
             }
             let token: String = chars[start..j].iter().collect();
-            let looks_like_path = is_drive_path || is_unc || token.matches('/').count() >= 2;
+            let looks_like_path =
+                is_file_url || is_drive_path || is_unc || token.matches('/').count() >= 2;
             if looks_like_path && token.len() > 3 {
                 out.push_str("<redacted-path>");
             } else {
@@ -752,6 +777,26 @@ mod tests {
         assert!(!clean_quoted.contains("abc def"), "{clean_quoted}");
         assert!(clean_quoted.contains("'refresh_token': '***'"));
         assert_eq!(sanitize(&clean_quoted), clean_quoted);
+    }
+
+    #[test]
+    fn non_ascii_text_and_uppercase_file_urls_are_safe() {
+        let clean = sanitize("éé /home/x/private");
+        assert!(!clean.contains("/home/x/private"), "{clean}");
+        assert!(clean.contains("<redacted-path>"));
+        let upper = "fetch HTTPS://example.com/private?sig=SECRET123";
+        let clean_upper = sanitize(upper);
+        assert!(!clean_upper.contains("SECRET123"), "{clean_upper}");
+        assert!(clean_upper.contains("https://example.com/<redacted>"));
+        let file = "open file:///home/alice/secret.jpg and file:C:\\Users\\alice\\a.txt";
+        let clean_file = sanitize(file);
+        assert!(!clean_file.contains("alice"), "{clean_file}");
+        assert!(!clean_file.contains("secret.jpg"), "{clean_file}");
+        let cookie = "Cookie: SID=abc123; __Secure-3PSID=xyz; APISID=short";
+        let clean_cookie = sanitize(cookie);
+        assert!(!clean_cookie.contains("abc123"), "{clean_cookie}");
+        assert!(!clean_cookie.contains("xyz"), "{clean_cookie}");
+        assert!(!clean_cookie.contains("short"), "{clean_cookie}");
     }
 
     #[test]

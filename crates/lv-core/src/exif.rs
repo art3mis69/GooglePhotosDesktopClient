@@ -28,13 +28,17 @@ pub fn read_exif_date_and_dims(path: &Path) -> MediaMetadata {
     if let Ok(file) = File::open(path) {
         let mut reader = BufReader::new(file);
         if let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) {
-            let date_field = exif
-                .get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY)
-                .or_else(|| exif.get_field(exif::Tag::DateTimeDigitized, exif::In::PRIMARY))
-                .or_else(|| exif.get_field(exif::Tag::DateTime, exif::In::PRIMARY));
-
-            if let Some(field) = date_field {
-                meta.exif_date = parse_exif_datetime(&field.display_value().to_string());
+            for tag in [
+                exif::Tag::DateTimeOriginal,
+                exif::Tag::DateTimeDigitized,
+                exif::Tag::DateTime,
+            ] {
+                if let Some(field) = exif.get_field(tag, exif::In::PRIMARY) {
+                    if let Some(ts) = parse_exif_datetime(&field.display_value().to_string()) {
+                        meta.exif_date = Some(ts);
+                        break;
+                    }
+                }
             }
 
             if meta.width.is_none() || meta.height.is_none() {
@@ -56,8 +60,11 @@ pub fn read_exif_date_and_dims(path: &Path) -> MediaMetadata {
                 .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
                 .and_then(|f| f.value.get_uint(0))
             {
-                if matches!(orient, 5..=8) {
-                    std::mem::swap(&mut meta.width, &mut meta.height);
+                if matches!(orient, 5..=8)
+                    && let (Some(w), Some(h)) = (meta.width, meta.height)
+                {
+                    meta.width = Some(h);
+                    meta.height = Some(w);
                 }
             }
         }

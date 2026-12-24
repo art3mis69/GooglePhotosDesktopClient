@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
+use chrono::{Datelike, Local, NaiveDateTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -44,13 +44,12 @@ pub struct MonthKey {
 
 impl MonthKey {
     pub fn from_timestamp(ts: i64) -> Self {
-        let dt = Utc
-            .timestamp_opt(ts, 0)
-            .single()
-            .unwrap_or_else(Utc::now);
-        Self {
-            year: dt.year(),
-            month: dt.month(),
+        match Local.timestamp_opt(ts, 0).single() {
+            Some(dt) => Self {
+                year: dt.year(),
+                month: dt.month(),
+            },
+            None => Self { year: 1970, month: 1 },
         }
     }
 
@@ -149,12 +148,27 @@ pub struct ScannedFile {
 }
 
 pub fn scan_folder(root: &Path) -> Vec<ScannedFile> {
+    scan_folder_checked(root).0
+}
+
+/// Scan a folder and report whether traversal was complete. If any directory
+/// or metadata entry could not be read, callers must not delete unseen rows
+/// because the scan is partial.
+pub fn scan_folder_checked(root: &Path) -> (Vec<ScannedFile>, bool) {
     let mut results = Vec::new();
     if !root.exists() {
-        return results;
+        return (results, false);
     }
+    let mut complete = true;
 
-    for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
+    for entry in WalkDir::new(root).follow_links(false) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                complete = false;
+                continue;
+            }
+        };
         if !entry.file_type().is_file() {
             continue;
         }
@@ -163,6 +177,7 @@ pub fn scan_folder(root: &Path) -> Vec<ScannedFile> {
             continue;
         };
         let Ok(meta) = entry.metadata() else {
+            complete = false;
             continue;
         };
         let mtime = meta
@@ -181,19 +196,23 @@ pub fn scan_folder(root: &Path) -> Vec<ScannedFile> {
         });
     }
 
-    results
+    (results, complete)
 }
 
 pub fn parse_exif_datetime(raw: &str) -> Option<i64> {
-    let trimmed = raw.trim().trim_matches('"');
-    // Standard EXIF format: "YYYY:MM:DD HH:MM:SS"
-    if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%Y:%m:%d %H:%M:%S") {
-        let dt: DateTime<Utc> = Utc.from_utc_datetime(&naive);
-        return Some(dt.timestamp());
-    }
-    if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
-        let dt: DateTime<Utc> = Utc.from_utc_datetime(&naive);
-        return Some(dt.timestamp());
+    let trimmed = raw
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\0')
+        .trim();
+    // EXIF local date/time has no timezone; interpret it in the local timezone
+    // so it matches how the UI displays and groups dates.
+    for fmt in ["%Y:%m:%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            if let Some(dt) = Local.from_local_datetime(&naive).earliest() {
+                return Some(dt.timestamp());
+            }
+        }
     }
     None
 }
