@@ -1982,6 +1982,7 @@ pub struct LocalViewApp {
     /// Right-click context menu for a media item in the wall.
     context_menu: Option<ContextMenuState>,
     add_account: Option<AddAccountModal>,
+    add_account_generation: u64,
     /// Settings popup (appearance, playback, library, accounts).
     settings_open: bool,
     settings_tab: SettingsTab,
@@ -2132,6 +2133,7 @@ impl LocalViewApp {
             categories_collapsed: false,
             context_menu: None,
             add_account: None,
+            add_account_generation: 0,
             settings_open: false,
             settings_tab: SettingsTab::default(),
             system_dark,
@@ -2194,6 +2196,7 @@ impl LocalViewApp {
                 .unwrap_or(true);
         if cache.is_file() && !refresh_bing {
             self.background_loading = true;
+            let generation = self.background_generation;
             cx.spawn(async move |this, cx| {
                 let result = cx
                     .background_spawn(async move {
@@ -2205,6 +2208,9 @@ impl LocalViewApp {
                     })
                     .await;
                 let _ = this.update(cx, |app, cx| {
+                    if app.background_generation != generation {
+                        return;
+                    }
                     app.background_loading = false;
                     match result {
                         Ok((w, h, bgra)) => {
@@ -3341,6 +3347,7 @@ impl LocalViewApp {
     }
 
     fn close_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_account_generation = self.add_account_generation.wrapping_add(1);
         if let Some(mut modal) = self.add_account.take() {
             modal.token.clear();
         }
@@ -3436,6 +3443,8 @@ impl LocalViewApp {
         modal.error = None;
         // The web token is single-use: drop our copy as soon as the exchange starts.
         modal.token.clear();
+        self.add_account_generation = self.add_account_generation.wrapping_add(1);
+        let generation = self.add_account_generation;
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -3446,6 +3455,9 @@ impl LocalViewApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.add_account.is_none() || app.add_account_generation != generation {
+                    return;
+                }
                 match result {
                     Ok((email, credential)) => {
                         app.settings.add_google_account(&email, &credential);

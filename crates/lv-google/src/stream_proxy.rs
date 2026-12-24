@@ -239,6 +239,7 @@ impl StreamProxy {
     pub fn start_in(source: HttpSource, temp_dir: Option<&Path>) -> Result<Self> {
         crate::validate_google_url(&source.url).context("refusing untrusted stream source URL")?;
         let (shared, temp_path) = setup_shared(temp_dir)?;
+        let mut guard = StartupTempGuard::new(temp_path.clone());
         let dl_shared = Arc::clone(&shared);
         let dl_path = temp_path.clone();
         let download_thread = thread::Builder::new()
@@ -248,7 +249,9 @@ impl StreamProxy {
                 finish_download(&dl_shared, result);
             })
             .context("failed to spawn stream downloader")?;
-        Self::finish_setup(shared, temp_path, download_thread, 0, 0)
+        let proxy = Self::finish_setup(shared, temp_path, download_thread, 0, 0)?;
+        guard.disarm();
+        Ok(proxy)
     }
 
     /// Start a DASH streaming session from a manifest returned by
@@ -325,6 +328,7 @@ impl StreamProxy {
         }
 
         let (shared, temp_path) = setup_shared(temp_dir)?;
+        let mut guard = StartupTempGuard::new(temp_path.clone());
         {
             let mut f = OpenOptions::new().write(true).open(&temp_path)?;
             // Mark the preallocated file sparse before writing. Without this,
@@ -350,7 +354,9 @@ impl StreamProxy {
                 finish_download(&dl_shared, result);
             })
             .context("failed to spawn DASH downloader")?;
-        Self::finish_setup(shared, temp_path, download_thread, video.width, video.height)
+        let proxy = Self::finish_setup(shared, temp_path, download_thread, video.width, video.height)?;
+        guard.disarm();
+        Ok(proxy)
     }
 
     fn finish_setup(
@@ -360,19 +366,40 @@ impl StreamProxy {
         video_width: u32,
         video_height: u32,
     ) -> Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).context("failed to bind stream proxy")?;
-        let port = listener.local_addr()?.port();
-        listener
-            .set_nonblocking(true)
-            .context("failed to configure stream proxy listener")?;
-        let url_path = format!("/v/{}.mp4", crate::random_token(16)?);
+        let prepared = (|| -> Result<(TcpListener, u16, String)> {
+            let listener =
+                TcpListener::bind(("127.0.0.1", 0)).context("failed to bind stream proxy")?;
+            let port = listener.local_addr()?.port();
+            listener
+                .set_nonblocking(true)
+                .context("failed to configure stream proxy listener")?;
+            let url_path = format!("/v/{}.mp4", crate::random_token(16)?);
+            Ok((listener, port, url_path))
+        })();
+        let (listener, port, url_path) = match prepared {
+            Ok(v) => v,
+            Err(e) => {
+                shared.stop.store(true, Ordering::SeqCst);
+                shared.cond.notify_all();
+                let _ = download_thread.join();
+                return Err(e);
+            }
+        };
         let acc_shared = Arc::clone(&shared);
         let acc_path = temp_path.clone();
         let expected_path: Arc<str> = Arc::from(url_path.as_str());
-        let listener_thread = thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("lv-stream-http".into())
-            .spawn(move || accept_loop(listener, acc_shared, acc_path, expected_path, port))
-            .context("failed to spawn stream proxy listener")?;
+            .spawn(move || accept_loop(listener, acc_shared, acc_path, expected_path, port));
+        let listener_thread = match spawned {
+            Ok(t) => t,
+            Err(e) => {
+                shared.stop.store(true, Ordering::SeqCst);
+                shared.cond.notify_all();
+                let _ = download_thread.join();
+                return Err(e).context("failed to spawn stream proxy listener");
+            }
+        };
         Ok(Self {
             shared,
             port,
@@ -462,6 +489,28 @@ impl Drop for StreamProxy {
     }
 }
 
+struct StartupTempGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl StartupTempGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StartupTempGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            remove_temp_with_retry(&self.path);
+        }
+    }
+}
+
 fn setup_shared(temp_dir: Option<&Path>) -> Result<(Arc<Shared>, PathBuf)> {
     let id = std::process::id();
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -531,33 +580,36 @@ fn finish_download(shared: &Shared, result: Result<()>) {
 // ---------------------------------------------------------------------------
 
 fn download_impl(shared: &Shared, path: &std::path::Path, source: &HttpSource) -> Result<()> {
-    let client = reqwest::blocking::Client::builder()
+    let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(PROXY_USER_AGENT)
-        .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(300))
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .timeout_per_write(Some(Duration::from_secs(30)))
         .build()
-        .context("failed to build streaming HTTP client")?;
-    let mut req = client.get(&source.url);
+        .into();
+    let mut req = agent.get(&source.url);
     for (name, value) in &source.headers {
         req = req.header(name.as_str(), value.as_str());
     }
-    let mut resp = req.send().context("stream download request failed")?;
-    let status = resp.status();
-    if !status.is_success() {
+    let resp = req.call().context("stream download request failed")?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
         bail!("stream download failed: HTTP {status}");
     }
     let total = resp
         .headers()
-        .get(reqwest::header::CONTENT_LENGTH)
+        .get("content-length")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .or_else(|| resp.content_length());
+        .and_then(|s| s.trim().parse::<u64>().ok());
     {
         let mut p = shared.progress.lock().unwrap();
         p.total = total;
     }
     shared.cond.notify_all();
 
+    let mut reader = resp.into_body().into_reader();
     let mut file = OpenOptions::new()
         .write(true)
         .open(path)
@@ -567,7 +619,7 @@ fn download_impl(shared: &Shared, path: &std::path::Path, source: &HttpSource) -
         if shared.stop.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let n = resp.read(&mut buf).context("stream read failed")?;
+        let n = reader.read(&mut buf).context("stream read failed")?;
         if n == 0 {
             break;
         }

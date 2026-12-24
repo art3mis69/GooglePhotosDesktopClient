@@ -496,6 +496,9 @@ unsafe impl Send for WasapiOutput {}
 impl WasapiOutput {
     /// Open the default audio render device at the requested sample rate and channel count.
     pub fn open(sample_rate: u32, channels: u16) -> Result<Self> {
+        if sample_rate == 0 || channels == 0 {
+            bail!("invalid audio format: {sample_rate} Hz, {channels} channels");
+        }
         unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
