@@ -29,7 +29,7 @@ jobs:
             arch: arm64
             installer: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Inno Setup
         if: matrix.installer
@@ -64,7 +64,7 @@ jobs:
           - runner: macos-15
             arch: arm64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Import macOS signing certificate (optional)
         env:
@@ -98,7 +98,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
