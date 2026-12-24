@@ -333,12 +333,13 @@ fn fetch_prepared_download_url(client: &Client, bearer: &str, media_key: &str) -
 /// `PhotosPrepareDownload`; falls back to `fallback_url` from the listing if
 /// the RPC fails.
 fn download_mobile_item(
+    prepare_client: &Client,
     client: &Client,
     bearer: &str,
     media_key: &str,
     fallback_url: &str,
 ) -> Result<reqwest::blocking::Response> {
-    let url = match fetch_prepared_download_url(client, bearer, media_key) {
+    let url = match fetch_prepared_download_url(prepare_client, bearer, media_key) {
         Ok(u) => u,
         Err(e) if !fallback_url.is_empty() => {
             lv_log::warn("api", &format!("prepare-download failed; using fallback URL: {e}"));
@@ -379,7 +380,7 @@ fn fetch_mobile_item_bytes(
     } else {
         item.download_image_url()
     };
-    let resp = download_mobile_item(client, bearer, &item.media_key, &fallback)?;
+    let resp = download_mobile_item(client, client, bearer, &item.media_key, &fallback)?;
     resp.bytes()
         .context("reading downloaded item bytes")
         .map(|b| b.to_vec())
@@ -387,6 +388,7 @@ fn fetch_mobile_item_bytes(
 
 /// Stream the full original bytes of a mobile item to `dest`.
 fn stream_mobile_item_to_file(
+    prepare_client: &Client,
     client: &Client,
     bearer: &str,
     item: &GpItem,
@@ -397,7 +399,7 @@ fn stream_mobile_item_to_file(
     } else {
         item.download_image_url()
     };
-    let mut resp = download_mobile_item(client, bearer, &item.media_key, &fallback)?;
+    let mut resp = download_mobile_item(prepare_client, client, bearer, &item.media_key, &fallback)?;
     let expected = resp.content_length().unwrap_or(0);
     let mut file = std::fs::File::create(dest)
         .with_context(|| format!("failed to create {}", dest.display()))?;
@@ -422,6 +424,7 @@ fn stream_mobile_item_to_file(
 /// `(downloaded_bytes, total_bytes)` as chunks arrive. Used to feed the
 /// progressive [`crate::GrowingFileServer`] while the original downloads.
 fn stream_mobile_item_to_file_progress(
+    prepare_client: &Client,
     client: &Client,
     bearer: &str,
     item: &GpItem,
@@ -433,7 +436,7 @@ fn stream_mobile_item_to_file_progress(
     } else {
         item.download_image_url()
     };
-    let mut resp = download_mobile_item(client, bearer, &item.media_key, &fallback)?;
+    let mut resp = download_mobile_item(prepare_client, client, bearer, &item.media_key, &fallback)?;
     let total = resp.content_length().unwrap_or(0);
     progress(0, total);
     let mut file = std::fs::File::create(dest)
@@ -1167,7 +1170,7 @@ impl GphotosClient for OauthTokenClient {
 
     fn download_item_to_file(&mut self, item: &GpItem, dest: &std::path::Path) -> Result<()> {
         let bearer = self.bearer_token()?.to_string();
-        stream_mobile_item_to_file(&self.download_client, &bearer, item, dest)
+        stream_mobile_item_to_file(&self.client, &self.download_client, &bearer, item, dest)
     }
 
     fn download_item_to_file_progress(
@@ -1177,7 +1180,14 @@ impl GphotosClient for OauthTokenClient {
         progress: &(dyn Fn(u64, u64) + Send + Sync),
     ) -> Result<()> {
         let bearer = self.bearer_token()?.to_string();
-        stream_mobile_item_to_file_progress(&self.download_client, &bearer, item, dest, progress)
+        stream_mobile_item_to_file_progress(
+            &self.client,
+            &self.download_client,
+            &bearer,
+            item,
+            dest,
+            progress,
+        )
     }
 
     fn list_albums(&mut self) -> Result<Vec<GpAlbum>> {
@@ -1381,7 +1391,7 @@ impl GphotosClient for MobileClient {
 
     fn download_item_to_file(&mut self, item: &GpItem, dest: &std::path::Path) -> Result<()> {
         let bearer = self.bearer_token()?.to_string();
-        stream_mobile_item_to_file(&self.download_client, &bearer, item, dest)
+        stream_mobile_item_to_file(&self.client, &self.download_client, &bearer, item, dest)
     }
 
     fn download_item_to_file_progress(
@@ -1391,7 +1401,14 @@ impl GphotosClient for MobileClient {
         progress: &(dyn Fn(u64, u64) + Send + Sync),
     ) -> Result<()> {
         let bearer = self.bearer_token()?.to_string();
-        stream_mobile_item_to_file_progress(&self.download_client, &bearer, item, dest, progress)
+        stream_mobile_item_to_file_progress(
+            &self.client,
+            &self.download_client,
+            &bearer,
+            item,
+            dest,
+            progress,
+        )
     }
 
     fn list_albums(&mut self) -> Result<Vec<GpAlbum>> {

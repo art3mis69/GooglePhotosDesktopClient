@@ -4288,11 +4288,11 @@ impl LocalViewApp {
             return;
         }
         let len = self.items.len() as isize;
-        let cur = self
-            .items
-            .iter()
-            .position(|w| w.id() == v.item_id)
-            .unwrap_or(v.item_index);
+        let Some(cur) = self.items.iter().position(|w| w.id() == v.item_id) else {
+            // The viewed item is no longer in the filtered list; don't open an
+            // unrelated item using a stale positional index.
+            return;
+        };
         let next = (cur as isize + delta).clamp(0, len - 1) as usize;
         if next != cur {
             self.open_viewer(next, cx);
@@ -4350,6 +4350,17 @@ impl LocalViewApp {
             }
         }
         self.items = Arc::from(items);
+        if let Some(v) = self.viewer.as_mut()
+            && let Some(WallItem::Cloud {
+                account: a,
+                item,
+            }) = v.wall_snapshot.as_mut()
+            && a.eq_ignore_ascii_case(account)
+            && (item.media_key == media_key
+                || (!dedup.is_empty() && item.effective_dedup_key() == dedup))
+        {
+            f(item);
+        }
     }
 
     fn remove_cloud_item(&mut self, account: &str, media_key: &str) {
