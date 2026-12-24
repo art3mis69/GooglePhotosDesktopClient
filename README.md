@@ -1,8 +1,19 @@
 # Google Photos Desktop Client
 
-A lightweight desktop client for browsing local media folders and a Google Photos library in one place. Built in Rust with a native GPU-accelerated UI ([GPUI](https://gpui.rs)), a local SQLite index, and native media playback.
+A lightweight, Windows-first desktop client for browsing local media folders and a Google Photos library in one place. Built in Rust with a native GPU-accelerated UI ([GPUI](https://gpui.rs)), a local SQLite index, and native media playback.
 
 > Google Photos Desktop Client is an independent project and is not affiliated with or endorsed by Google. Google Photos is a trademark of Google LLC.
+
+## Platform status
+
+| Platform | Status | What to expect |
+|---|---|---|
+| **Windows (x64)** | **Working / supported** | Primary platform. Portable ZIP, Inno Setup installer, built-in Media Foundation video playback, Google Photos streaming, and CLI are working. |
+| **Windows (ARM64)** | Experimental | Portable ZIP is built by CI, but it has not been tested on ARM64 hardware yet. |
+| **Linux (x64, arm64)** | Experimental | `.tar.gz`, `.deb`, and `.rpm` builds are provided by CI, but the platform is not yet fully tested. Built-in video playback is not available; the app uses VLC / the system default player where available. |
+| **macOS (Intel, Apple Silicon)** | Experimental | `.app` ZIP and `.dmg` builds are provided by CI, but the platform is not yet fully tested. Built-in video playback is not available; the app uses VLC / the system default player where available. |
+
+**Windows is the only fully supported platform right now. Linux and macOS builds are experimental and provided for testing.** If you want the stable experience, use the Windows x64 build.
 
 ## Features
 
@@ -52,6 +63,8 @@ A lightweight desktop client for browsing local media folders and a Google Photo
 
 ## Ways to run
 
+Windows x64 is recommended. Builds for Windows ARM64, Linux, and macOS are experimental — see [Platform status](#platform-status).
+
 ### 1. Portable
 - Download the portable archive for your OS/architecture and extract it anywhere.
 - Include a `portable.txt` file next to the executable (the release archives already include one). The app stores its data in `<exe folder>/data` instead of the system app-data folder.
@@ -97,14 +110,15 @@ gphotos-desktop --portable
 ```
 
 ### 4. Architectures and operating systems
-| OS | Architectures | Packages |
-|---|---|---|
-| Windows | x64, ARM64 | portable ZIP, Inno Setup installer (x64) |
-| macOS | Intel (x64), Apple Silicon (arm64) | `.app` ZIP, `.dmg` |
-| Linux | x64, arm64 | portable `.tar.gz`, `.deb`, `.rpm` |
+| OS | Architectures | Status | Packages |
+|---|---|---|---|
+| Windows | x64, ARM64 | x64 working; ARM64 experimental | portable ZIP, Inno Setup installer (x64) |
+| macOS | Intel (x64), Apple Silicon (arm64) | Experimental | `.app` ZIP, `.dmg` |
+| Linux | x64, arm64 | Experimental | portable `.tar.gz`, `.deb`, `.rpm` |
 
 **Platform notes**
-- The built-in Media Foundation video helper (`lv-video`) is currently Windows-only. On macOS/Linux the library, image viewer, tags, categories, CLI, and Google Photos integration build and run; video playback uses the installed VLC / system default app for hand-off where available.
+- The built-in Media Foundation video helper (`lv-video`) is Windows-only.
+- **Linux and macOS are experimental.** Builds are provided for testing, but they have not been fully verified. The library, image viewer, tags, categories, CLI, and Google Photos integration are available there in experimental form; built-in video playback is not available, so video handling relies on VLC / the system default app where available.
 - Linux builds require the X11 development libraries installed in the release workflow (or the equivalent packages for your distribution).
 
 ## CI and GitHub releases
