@@ -12,7 +12,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
     MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
     MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_PD_DURATION,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
     MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
     MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
     MF2DBuffer_LockFlags_Read, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL,
@@ -526,6 +526,25 @@ fn convert_frame_to_bgra(
                 dst_row[d + 3] = 255;
             }
         }
+    } else if src_w == dst_w && src_h == dst_h {
+        // Fast 1:1 path for RGB32 already scaled by Media Foundation's video
+        // processor. Media Foundation leaves the alpha byte zero, so force it
+        // opaque for the UI compositor.
+        for dy in 0..dst_h {
+            let src_row = &src[dy * src_stride..dy * src_stride + src_w * 4];
+            let dst_row = &mut dst[dy * dst_w * 4..(dy + 1) * dst_w * 4];
+            for (s, d) in src_row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+            {
+                d[0] = s[0];
+                d[1] = s[1];
+                d[2] = s[2];
+                d[3] = 255;
+            }
+        }
     } else {
         let max_x = src_w.saturating_sub(1);
         for dy in 0..dst_h {
@@ -562,7 +581,12 @@ pub fn run_player(
         MFCreateAttributes(&mut a, 3).context("MFCreateAttributes failed")?;
         let attrs = a.context("MFCreateAttributes returned None")?;
         let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
-        let _ = attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
+        // Advanced video processing inserts the GPU video processor MFT,
+        // which performs high-quality scaling (including 4K/8K -> viewer
+        // resolution) and HDR/wide-gamut colour conversion to RGB32. Legacy
+        // video processing does not scale YUV output reliably and skips HDR
+        // tone mapping, so prefer the advanced path.
+        let _ = attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1);
         attrs
     };
 
@@ -592,16 +616,47 @@ pub fn run_player(
     } else {
         Duration::from_millis(33)
     };
-    let _ = (native_w, native_h);
+    let planned_size =
+        (native_w > 0 && native_h > 0).then(|| fit_within(native_w, native_h, max_w, max_h));
 
-    // Prefer decoder-native NV12 output (no Media Foundation RGB conversion
-    // pass); we colour-convert and downscale straight to the viewer size for
-    // just the displayed pixels. This is dramatically faster for 4K/8K
-    // sources, which otherwise can't keep up with real-time playback and
-    // drift out of sync with audio. Fall back to RGB32 if NV12 is rejected.
+    // Preferred path: let Media Foundation's video processor output RGB32 at
+    // the exact viewer resolution. That uses GPU scaling (bicubic-quality)
+    // instead of nearest-neighbour sampling, and performs colour management
+    // (BT.601/709/2020 matrices, full/limited range and HDR -> SDR tone
+    // mapping) on hardware. It is also much faster for 8K sources because
+    // only the displayed pixels are transferred back to the CPU.
     let mut nv12 = false;
     let mut configured = false;
     {
+        let rgb_type: IMFMediaType =
+            unsafe { MFCreateMediaType().context("MFCreateMediaType failed")? };
+        let ok = unsafe {
+            rgb_type
+                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .is_ok()
+                && rgb_type
+                    .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+                    .is_ok()
+                && planned_size.is_none_or(|(pw, ph)| {
+                    rgb_type
+                        .SetUINT64(&MF_MT_FRAME_SIZE, ((pw as u64) << 32) | ph as u64)
+                        .is_ok()
+                })
+                && reader
+                    .SetCurrentMediaType(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                        None,
+                        &rgb_type,
+                    )
+                    .is_ok()
+        };
+        if ok {
+            configured = true;
+        }
+    }
+    if !configured {
+        // Fallback for decoders/video processors that reject RGB32: request
+        // NV12 and convert/scale on the CPU.
         let nv12_type: IMFMediaType =
             unsafe { MFCreateMediaType().context("MFCreateMediaType failed")? };
         let ok = unsafe {
@@ -754,6 +809,12 @@ pub fn run_player(
             out_h,
             if nv12 { "NV12" } else { "RGB32" }
         );
+        if let Some((nw, nh)) = (native_w > 0 && native_h > 0).then_some((native_w, native_h)) {
+            eprintln!(
+                "[mf] native {}x{} -> processor output {}x{}",
+                nw, nh, width, height
+            );
+        }
     }
 
     let duration_ms = get_duration_ms(&reader);

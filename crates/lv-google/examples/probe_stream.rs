@@ -4,9 +4,7 @@
 //! Usage: cargo run -p lv-google --release --example probe_stream -- <auth-file> <needle> [height]
 
 use lv_google::GphotosClient;
-use lv_google::stream_proxy::{
-    StreamProxy, auto_pick_height, dash_video_variants, measure_network_mbps,
-};
+use lv_google::stream_proxy::{StreamProxy, dash_video_variants};
 use std::time::Instant;
 
 fn main() -> anyhow::Result<()> {
@@ -46,15 +44,13 @@ fn main() -> anyhow::Result<()> {
             v.bandwidth / 1000
         );
     }
-    let t1 = Instant::now();
-    let speed = measure_network_mbps(&manifest);
-    println!(
-        "measure_network_mbps: {:?} in {:.2}s",
-        speed,
-        t1.elapsed().as_secs_f32()
-    );
-    let picked = auto_pick_height(&variants, speed, height);
-    println!("auto_pick_height -> {picked}");
+    let picked = variants
+        .iter()
+        .filter(|v| v.height > 0 && v.height <= height)
+        .max_by_key(|v| (v.height, v.bandwidth))
+        .map(|v| v.height)
+        .unwrap_or(height);
+    println!("deterministic pick -> {picked}");
     let t2 = Instant::now();
     println!("starting StreamProxy::start_dash({picked}) ...");
     let proxy = StreamProxy::start_dash(&manifest, picked)?;

@@ -1,5 +1,5 @@
 use lv_platform::ShmFrameReader;
-use lv_platform::ipc::{VideoCommand, VideoEvent};
+use lv_platform::ipc::{MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH, VideoCommand, VideoEvent};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -94,9 +94,9 @@ impl VideoSession {
         let mut cmd = Command::new(&exe);
         cmd.arg(media_arg)
             .arg("--max-w")
-            .arg(max_w.clamp(320, 1920).to_string())
+            .arg(max_w.clamp(320, MAX_FRAME_WIDTH).to_string())
             .arg("--max-h")
-            .arg(max_h.clamp(240, 1080).to_string());
+            .arg(max_h.clamp(240, MAX_FRAME_HEIGHT).to_string());
         if start_ms > 0 {
             cmd.arg("--start-ms").arg(start_ms.to_string());
         }
