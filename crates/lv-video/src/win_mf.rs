@@ -2,7 +2,9 @@ use anyhow::{Context, Result, bail};
 use lv_platform::ShmFrameWriter;
 use lv_platform::WasapiOutput;
 use lv_platform::ipc::{MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH, VideoCommand, VideoEvent};
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -567,26 +569,729 @@ fn convert_frame_to_bgra(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Optional FFmpeg GPU backend (CUDA/NVDEC decode + GPU scaling + NV12 download)
+// ---------------------------------------------------------------------------
+
+struct YuvTables {
+    y: [i32; 256],
+    rv: [i32; 256],
+    gu: [i32; 256],
+    gv: [i32; 256],
+    bu: [i32; 256],
+}
+
+impl YuvTables {
+    fn new(color: YuvColor) -> Self {
+        let (y_off, y_gain, rv, gu, gv, bu): (i32, i32, i32, i32, i32, i32) =
+            match (color.matrix, color.full_range) {
+                (YuvMatrix::Bt709, false) => (16, 76309, 117489, -13975, -34925, 138438),
+                (YuvMatrix::Bt709, true) => (0, 65536, 103206, -12276, -30679, 121609),
+                (YuvMatrix::Bt601, false) => (16, 76309, 104597, -25675, -53279, 132201),
+                (YuvMatrix::Bt601, true) => (0, 65536, 91881, -22553, -46802, 116130),
+                (YuvMatrix::Bt2020, false) => (16, 76309, 110014, -12277, -42626, 140363),
+                (YuvMatrix::Bt2020, true) => (0, 65536, 96639, -10784, -37444, 123299),
+            };
+        let mut t = Self {
+            y: [0; 256],
+            rv: [0; 256],
+            gu: [0; 256],
+            gv: [0; 256],
+            bu: [0; 256],
+        };
+        for i in 0..256 {
+            let y = i as i32;
+            t.y[i] = (y - y_off) * y_gain;
+            let c = y - 128;
+            t.rv[i] = rv * c;
+            t.gu[i] = gu * c;
+            t.gv[i] = gv * c;
+            t.bu[i] = bu * c;
+        }
+        t
+    }
+}
+
+/// Convert a tightly packed, already-scaled NV12 frame (width/height even) to
+/// opaque BGRA, splitting rows across CPU threads.
+fn convert_nv12_flat_to_bgra(
+    data: &[u8],
+    w: u32,
+    h: u32,
+    color: YuvColor,
+    dst: &mut [u8],
+) -> Result<()> {
+    let w = w as usize;
+    let h = h as usize;
+    if w < 2 || h < 2 || !w.is_multiple_of(2) || !h.is_multiple_of(2) {
+        bail!("invalid NV12 frame dimensions");
+    }
+    let y_len = w
+        .checked_mul(h)
+        .ok_or_else(|| anyhow::anyhow!("NV12 size overflow"))?;
+    let need = y_len
+        .checked_add(w * (h / 2))
+        .ok_or_else(|| anyhow::anyhow!("NV12 size overflow"))?;
+    if data.len() < need {
+        bail!("NV12 frame too small: got {}, need {need}", data.len());
+    }
+    let dst_need = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| anyhow::anyhow!("BGRA size overflow"))?;
+    if dst.len() < dst_need {
+        bail!(
+            "destination buffer too small ({}, need {dst_need})",
+            dst.len()
+        );
+    }
+    let y_plane = &data[..y_len];
+    let uv_plane = &data[y_len..need];
+    let threads = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 8)
+        .min((h / 64).max(1));
+    let rows_per = h.div_ceil(threads);
+    let dst_row_bytes = w * 4;
+    thread::scope(|scope| {
+        for (chunk_idx, dst_chunk) in dst.chunks_mut(rows_per * dst_row_bytes).enumerate() {
+            let y_start = chunk_idx * rows_per;
+            let rows = dst_chunk.len() / dst_row_bytes;
+            if rows == 0 {
+                continue;
+            }
+            scope.spawn(move || {
+                let t = YuvTables::new(color);
+                for r in 0..rows {
+                    let sy = y_start + r;
+                    let y_row = &y_plane[sy * w..(sy + 1) * w];
+                    let c_off = (sy >> 1) * w;
+                    let uv_row = &uv_plane[c_off..c_off + w];
+                    let d_row = &mut dst_chunk[r * w * 4..(r + 1) * w * 4];
+                    for dx in 0..w {
+                        let yv = t.y[y_row[dx] as usize];
+                        let cx = dx & !1;
+                        let u = uv_row[cx] as usize;
+                        let v = uv_row[cx + 1] as usize;
+                        let r = ((yv + t.rv[v] + 32768) >> 16).clamp(0, 255) as u8;
+                        let g = ((yv + t.gu[u] + t.gv[v] + 32768) >> 16).clamp(0, 255) as u8;
+                        let b = ((yv + t.bu[u] + 32768) >> 16).clamp(0, 255) as u8;
+                        let d = dx * 4;
+                        d_row[d] = b;
+                        d_row[d + 1] = g;
+                        d_row[d + 2] = r;
+                        d_row[d + 3] = 255;
+                    }
+                }
+            });
+        }
+    });
+    Ok(())
+}
+
+struct AudioNativeInfo {
+    reader: IMFSourceReader,
+    audio: Option<(u32, u16)>,
+    duration_ms: u64,
+    native_w: u32,
+    native_h: u32,
+    frame_interval: Duration,
+    yuv_color: YuvColor,
+    wide_or_hdr: bool,
+}
+
+fn open_audio_native_info(path: &str) -> Result<AudioNativeInfo> {
+    let attrs = unsafe {
+        let mut a = None;
+        MFCreateAttributes(&mut a, 1).context("MFCreateAttributes failed")?;
+        a.context("MFCreateAttributes returned None")?
+    };
+    let reader: IMFSourceReader =
+        unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path), &attrs) }
+            .context("Media Foundation could not open video for audio metadata")?;
+    let native_type = unsafe {
+        reader
+            .GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
+            .ok()
+    };
+    let (native_w, native_h) = native_type
+        .as_ref()
+        .and_then(|t| unsafe { t.GetUINT64(&MF_MT_FRAME_SIZE).ok() })
+        .map(unpack_u64_pair)
+        .unwrap_or((0, 0));
+    let (fps_num, fps_den) = native_type
+        .as_ref()
+        .and_then(|t| unsafe { t.GetUINT64(&MF_MT_FRAME_RATE).ok() })
+        .map(unpack_u64_pair)
+        .unwrap_or((30, 1));
+    let frame_interval = if fps_num > 0 && fps_den > 0 {
+        Duration::from_secs_f64((fps_den as f64 / fps_num as f64).clamp(1.0 / 120.0, 1.0))
+    } else {
+        Duration::from_millis(33)
+    };
+    let attr = |guid: &GUID| -> Option<u32> {
+        native_type
+            .as_ref()
+            .and_then(|t| unsafe { t.GetUINT32(guid).ok() })
+    };
+    let matrix_attr = attr(&MF_MT_YUV_MATRIX);
+    let range_attr = attr(&MF_MT_VIDEO_NOMINAL_RANGE);
+    let primaries_attr = attr(&MF_MT_VIDEO_PRIMARIES);
+    let transfer_attr = attr(&MF_MT_TRANSFER_FUNCTION);
+    let mut seq_header: Option<Vec<u8>> = None;
+    if let Some(t) = native_type.as_ref() {
+        unsafe {
+            if let Ok(sz) =
+                t.GetBlobSize(&windows::Win32::Media::MediaFoundation::MF_MT_MPEG_SEQUENCE_HEADER)
+            {
+                let mut buf = vec![0u8; sz as usize];
+                if t.GetBlob(
+                    &windows::Win32::Media::MediaFoundation::MF_MT_MPEG_SEQUENCE_HEADER,
+                    &mut buf,
+                    None,
+                )
+                .is_ok()
+                {
+                    seq_header = Some(buf);
+                }
+            }
+        }
+    }
+    let bitstream_color = seq_header.as_deref().and_then(parse_h264_sps_color);
+    let yuv_color = YuvColor::from_attrs(
+        matrix_attr,
+        range_attr,
+        primaries_attr,
+        native_h,
+        bitstream_color,
+    );
+    let bs = bitstream_color.unwrap_or_default();
+    let wide_or_hdr = primaries_attr == Some(9)
+        || matches!(transfer_attr, Some(15) | Some(16) | Some(18))
+        || matches!(matrix_attr, Some(4) | Some(5))
+        || bs.primaries == Some(9)
+        || matches!(bs.transfer, Some(16) | Some(18))
+        || matches!(bs.matrix, Some(9) | Some(10))
+        || matches!(yuv_color.matrix, YuvMatrix::Bt2020);
+    let audio = (|| -> Result<(u32, u16)> {
+        unsafe {
+            let at = MFCreateMediaType().context("MFCreateMediaType (audio) failed")?;
+            at.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+            at.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
+            reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, None, &at)?;
+            let cur = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32)?;
+            let rate = cur
+                .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
+                .unwrap_or(44100);
+            let ch = cur.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2) as u16;
+            Ok((rate, ch))
+        }
+    })()
+    .ok();
+    let duration_ms = get_duration_ms(&reader);
+    Ok(AudioNativeInfo {
+        reader,
+        audio,
+        duration_ms,
+        native_w,
+        native_h,
+        frame_interval,
+        yuv_color,
+        wide_or_hdr,
+    })
+}
+
+enum FfmpegMsg {
+    Frame { pos_ms: u64, data: Vec<u8> },
+    Eof,
+}
+
+enum FfmpegPoll {
+    Frame { pos_ms: u64, data: Vec<u8> },
+    Eof,
+    Empty,
+}
+
+fn parse_showinfo_pts_ms(line: &str) -> Option<u64> {
+    if !line.contains("Parsed_showinfo") {
+        return None;
+    }
+    let idx = line.find("pts_time:")?;
+    let rest = &line[idx + "pts_time:".len()..];
+    let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
+    let secs: f64 = rest[..end].parse().ok()?;
+    if !secs.is_finite() || secs < 0.0 {
+        return None;
+    }
+    Some((secs * 1000.0).round() as u64)
+}
+
+struct FfmpegVideo {
+    ffmpeg_path: PathBuf,
+    input: String,
+    out_w: u32,
+    out_h: u32,
+    frame_bytes: usize,
+    child: Option<Child>,
+    rx: Option<mpsc::Receiver<FfmpegMsg>>,
+}
+
+impl FfmpegVideo {
+    fn new(ffmpeg_path: &Path, input: &str, out_w: u32, out_h: u32) -> Self {
+        Self {
+            ffmpeg_path: ffmpeg_path.to_path_buf(),
+            input: input.to_string(),
+            out_w,
+            out_h,
+            frame_bytes: out_w as usize * out_h as usize * 3 / 2,
+            child: None,
+            rx: None,
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.rx = None;
+    }
+
+    fn start(&mut self, start_ms: u64) -> Result<()> {
+        self.stop();
+        let mut cmd = Command::new(&self.ffmpeg_path);
+        cmd.arg("-hide_banner")
+            .arg("-nostats")
+            .arg("-loglevel")
+            .arg("info")
+            .arg("-nostdin")
+            .arg("-copyts")
+            .arg("-hwaccel")
+            .arg("cuda")
+            .arg("-hwaccel_output_format")
+            .arg("cuda");
+        if start_ms > 0 {
+            cmd.arg("-ss")
+                .arg(format!("{:.3}", start_ms as f64 / 1000.0));
+        }
+        cmd.arg("-i")
+            .arg(&self.input)
+            .arg("-map")
+            .arg("0:v:0")
+            .arg("-an")
+            .arg("-sn")
+            .arg("-dn")
+            .arg("-fps_mode")
+            .arg("passthrough")
+            .arg("-vf")
+            .arg(format!(
+                "scale_cuda={}:{}:format=nv12,hwdownload,format=nv12,showinfo",
+                self.out_w, self.out_h
+            ))
+            .arg("-f")
+            .arg("rawvideo")
+            .arg("-pix_fmt")
+            .arg("nv12")
+            .arg("pipe:1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd.spawn().context("failed to launch ffmpeg")?;
+        let stdout = child.stdout.take().context("ffmpeg stdout unavailable")?;
+        let stderr = child.stderr.take().context("ffmpeg stderr unavailable")?;
+        let (pts_tx, pts_rx) = mpsc::channel::<u64>();
+        thread::spawn(move || {
+            let reader = io::BufReader::new(stderr);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if let Some(pts) = parse_showinfo_pts_ms(&line)
+                    && pts_tx.send(pts).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let (frame_tx, frame_rx) = mpsc::sync_channel::<FfmpegMsg>(3);
+        let frame_bytes = self.frame_bytes;
+        thread::spawn(move || {
+            let mut out = io::BufReader::new(stdout);
+            loop {
+                let mut data = vec![0u8; frame_bytes];
+                if out.read_exact(&mut data).is_err() {
+                    break;
+                }
+                let Ok(pos_ms) = pts_rx.recv_timeout(Duration::from_secs(5)) else {
+                    break;
+                };
+                if frame_tx.send(FfmpegMsg::Frame { pos_ms, data }).is_err() {
+                    break;
+                }
+            }
+            let _ = frame_tx.send(FfmpegMsg::Eof);
+        });
+        self.child = Some(child);
+        self.rx = Some(frame_rx);
+        Ok(())
+    }
+
+    fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> std::result::Result<Option<(u64, Vec<u8>)>, mpsc::RecvTimeoutError> {
+        let Some(rx) = self.rx.as_ref() else {
+            return Ok(None);
+        };
+        match rx.recv_timeout(timeout) {
+            Ok(FfmpegMsg::Frame { pos_ms, data }) => Ok(Some((pos_ms, data))),
+            Ok(FfmpegMsg::Eof) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn try_recv(&self) -> FfmpegPoll {
+        let Some(rx) = self.rx.as_ref() else {
+            return FfmpegPoll::Eof;
+        };
+        match rx.try_recv() {
+            Ok(FfmpegMsg::Frame { pos_ms, data }) => FfmpegPoll::Frame { pos_ms, data },
+            Ok(FfmpegMsg::Eof) => FfmpegPoll::Eof,
+            Err(mpsc::TryRecvError::Empty) => FfmpegPoll::Empty,
+            Err(mpsc::TryRecvError::Disconnected) => FfmpegPoll::Eof,
+        }
+    }
+}
+
+impl Drop for FfmpegVideo {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Try to play the media through FFmpeg's CUDA/NVDEC decoder and GPU scaler.
+/// Returns `Ok(false)` when the media should use the built-in Media Foundation
+/// path instead (wide-gamut/HDR content, unsupported input, or no native video
+/// size). Errors before the first frame also signal fallback to the caller.
+fn run_ffmpeg_player(
+    path: &str,
+    ffmpeg_path: &str,
+    max_w: u32,
+    max_h: u32,
+    start_ms: u64,
+    emit: fn(&VideoEvent),
+) -> Result<bool> {
+    let info = open_audio_native_info(path)?;
+    if info.wide_or_hdr || info.native_w == 0 || info.native_h == 0 {
+        return Ok(false);
+    }
+    let (mut out_w, mut out_h) = fit_within(info.native_w, info.native_h, max_w, max_h);
+    out_w = (out_w.max(2)) & !1;
+    out_h = (out_h.max(2)) & !1;
+    if out_w < 2 || out_h < 2 || out_w > MAX_FRAME_WIDTH || out_h > MAX_FRAME_HEIGHT {
+        return Ok(false);
+    }
+    let frame_bytes = out_w as usize * out_h as usize * 3 / 2;
+    let mut video = FfmpegVideo::new(Path::new(ffmpeg_path), path, out_w, out_h);
+    video.start(start_ms)?;
+    let first = match video.recv_timeout(Duration::from_secs(10)) {
+        Ok(Some(frame)) => frame,
+        Ok(None) => return Err(anyhow::anyhow!("ffmpeg produced no video frames")),
+        Err(_) => return Err(anyhow::anyhow!("ffmpeg startup timed out")),
+    };
+    let mf_debug = std::env::var_os("LV_MF_DEBUG").is_some();
+    if mf_debug {
+        eprintln!(
+            "[ffmpeg] {}x{} -> {}x{} frame_bytes={frame_bytes} audio={:?}",
+            info.native_w, info.native_h, out_w, out_h, info.audio
+        );
+    }
+    if start_ms > 0 {
+        seek_reader(&info.reader, start_ms);
+    }
+    let mut wasapi: Option<WasapiOutput> = None;
+    let mut audio_channels = 2u16;
+    if let Some((rate, channels)) = info.audio {
+        audio_channels = channels;
+        match WasapiOutput::open(rate, channels) {
+            Ok(w) => wasapi = Some(w),
+            Err(e) => {
+                eprintln!("WASAPI init failed (continuing without audio): {e}");
+            }
+        }
+    }
+    let pid = std::process::id();
+    let shm_name = format!("Local\\lv_video_shm_{pid}");
+    let mut shm = ShmFrameWriter::create(&shm_name)?;
+    emit(&VideoEvent::Ready {
+        width: out_w,
+        height: out_h,
+        duration_ms: info.duration_ms,
+        shm_name,
+    });
+
+    let (cmd_tx, cmd_rx) = mpsc::channel::<VideoCommand>();
+    thread::spawn(move || {
+        let stdin = io::stdin();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            if let Ok(cmd) = serde_json::from_str::<VideoCommand>(&line)
+                && cmd_tx.send(cmd).is_err()
+            {
+                break;
+            }
+        }
+        let _ = cmd_tx.send(VideoCommand::Quit);
+    });
+
+    let reader = &info.reader;
+    let mut playing = true;
+    let mut seq = 0u64;
+    let mut last_pos_ms = start_ms;
+    let mut play_clock = Instant::now() - Duration::from_millis(start_ms);
+    let mut next_tick = play_clock + Duration::from_millis(first.0);
+    let mut audio_started = false;
+    let mut audio_write_pos_ms: Option<u64> = None;
+    let mut audio_eof = false;
+    let mut frame_buf = vec![0u8; out_w as usize * out_h as usize * 4];
+    let dump_path = std::env::var_os("LV_MF_DUMP_FRAME").map(std::path::PathBuf::from);
+    let mut dumped_frame = false;
+    let mut pending: Option<(u64, Vec<u8>)> = Some(first);
+
+    loop {
+        let mut quit = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                VideoCommand::Play => {
+                    if !playing {
+                        playing = true;
+                        let now = Instant::now();
+                        play_clock = now - Duration::from_millis(last_pos_ms);
+                        next_tick = now;
+                        if let Some(ref mut w) = wasapi
+                            && audio_started
+                        {
+                            w.resume();
+                        }
+                        emit(&VideoEvent::State {
+                            playing: true,
+                            position_ms: last_pos_ms,
+                        });
+                    }
+                }
+                VideoCommand::Pause => {
+                    if playing {
+                        playing = false;
+                        if let Some(ref mut w) = wasapi {
+                            w.pause();
+                        }
+                        emit(&VideoEvent::State {
+                            playing: false,
+                            position_ms: last_pos_ms,
+                        });
+                    }
+                }
+                VideoCommand::Seek { position_ms } => {
+                    seek_reader(reader, position_ms);
+                    if let Err(e) = video.start(position_ms) {
+                        emit(&VideoEvent::Error {
+                            message: format!("could not seek video: {e}"),
+                        });
+                        return Ok(true);
+                    }
+                    pending = None;
+                    last_pos_ms = position_ms;
+                    audio_write_pos_ms = None;
+                    audio_eof = false;
+                    if let Some(ref mut w) = wasapi {
+                        w.reset();
+                        audio_started = false;
+                    }
+                    let now = Instant::now();
+                    play_clock = now - Duration::from_millis(position_ms);
+                    next_tick = now;
+                }
+                VideoCommand::Volume { level } => {
+                    if let Some(ref w) = wasapi {
+                        w.set_volume(level);
+                    }
+                }
+                VideoCommand::Quit => {
+                    quit = true;
+                }
+            }
+        }
+        if quit {
+            break;
+        }
+        if !playing {
+            thread::sleep(Duration::from_millis(15));
+            continue;
+        }
+
+        if audio_started && let Some(ref mut w) = wasapi {
+            if !audio_eof {
+                let more = pump_audio(
+                    reader,
+                    w,
+                    audio_channels,
+                    AUDIO_LEAD_MS,
+                    &mut audio_write_pos_ms,
+                )?;
+                if !more {
+                    audio_eof = true;
+                }
+            }
+            let buffered = w.buffered_frames();
+            if (!audio_eof || buffered > 0)
+                && let Some(write_pos) = audio_write_pos_ms
+            {
+                let buffered_ms = buffered as u64 * 1000 / (w.sample_rate().max(1) as u64);
+                let played_ms = write_pos.saturating_sub(buffered_ms);
+                play_clock = Instant::now() - Duration::from_millis(played_ms);
+            }
+        }
+
+        let now = Instant::now();
+        if now < next_tick {
+            thread::sleep((next_tick - now).min(Duration::from_millis(5)));
+            continue;
+        }
+
+        if pending.is_none() {
+            match video.try_recv() {
+                FfmpegPoll::Frame { pos_ms, data } => pending = Some((pos_ms, data)),
+                FfmpegPoll::Eof => {
+                    if let Some(ref w) = wasapi {
+                        let deadline = Instant::now() + Duration::from_millis(400);
+                        while w.buffered_frames() > 0 && Instant::now() < deadline {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                    emit(&VideoEvent::Ended);
+                    break;
+                }
+                FfmpegPoll::Empty => {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+            }
+        }
+        let (pos, data) = pending.take().unwrap();
+        if audio_started {
+            let due = play_clock + Duration::from_millis(pos);
+            let now = Instant::now();
+            if now.saturating_duration_since(due) > Duration::from_millis(150) {
+                last_pos_ms = pos;
+                next_tick = now;
+                continue;
+            }
+        }
+        if let Err(e) =
+            convert_nv12_flat_to_bgra(&data, out_w, out_h, info.yuv_color, &mut frame_buf)
+        {
+            emit(&VideoEvent::Error {
+                message: format!("frame conversion failed: {e}"),
+            });
+            return Ok(true);
+        }
+        seq += 1;
+        last_pos_ms = pos;
+        shm.write_frame(out_w, out_h, seq, &frame_buf)?;
+        if !dumped_frame
+            && pos >= 1000
+            && let Some(ref p) = dump_path
+        {
+            dump_frame_bmp(p, &frame_buf, out_w, out_h);
+            dumped_frame = true;
+        }
+        emit(&VideoEvent::Frame {
+            width: out_w,
+            height: out_h,
+            position_ms: pos,
+            seq,
+        });
+
+        if let Some(ref mut w) = wasapi {
+            if !audio_started {
+                audio_write_pos_ms = Some(pos);
+                let more = pump_audio(reader, w, audio_channels, 120, &mut audio_write_pos_ms)?;
+                audio_eof = !more;
+                w.start();
+                audio_started = true;
+                let now = Instant::now();
+                play_clock = now - Duration::from_millis(pos);
+                next_tick = now + info.frame_interval;
+            } else {
+                next_tick = play_clock + Duration::from_millis(pos) + info.frame_interval;
+                let now2 = Instant::now();
+                if next_tick + Duration::from_millis(500) < now2 {
+                    play_clock = now2 - Duration::from_millis(pos) - info.frame_interval;
+                    next_tick = now2;
+                }
+            }
+        } else {
+            next_tick = play_clock + Duration::from_millis(pos) + info.frame_interval;
+            if next_tick < Instant::now() {
+                next_tick = Instant::now();
+            }
+        }
+    }
+    video.stop();
+    Ok(true)
+}
+
 pub fn run_player(
     path: &str,
     max_w: u32,
     max_h: u32,
     start_ms: u64,
+    gpu: bool,
+    ffmpeg: Option<String>,
     emit: fn(&VideoEvent),
 ) -> Result<()> {
     let _mf = MfGuard::init()?;
 
+    if gpu && let Some(ffmpeg_path) = ffmpeg.as_deref() {
+        match run_ffmpeg_player(path, ffmpeg_path, max_w, max_h, start_ms, emit) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(err) => {
+                if std::env::var_os("LV_MF_DEBUG").is_some() {
+                    eprintln!("[ffmpeg] falling back to Media Foundation: {err:#}");
+                }
+            }
+        }
+    }
+
+    run_media_foundation(path, max_w, max_h, start_ms, gpu, emit)
+}
+
+fn run_media_foundation(
+    path: &str,
+    max_w: u32,
+    max_h: u32,
+    start_ms: u64,
+    gpu: bool,
+    emit: fn(&VideoEvent),
+) -> Result<()> {
     let attrs = unsafe {
         let mut a = None;
         MFCreateAttributes(&mut a, 3).context("MFCreateAttributes failed")?;
         let attrs = a.context("MFCreateAttributes returned None")?;
-        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
-        // Advanced video processing inserts the GPU video processor MFT,
-        // which performs high-quality scaling (including 4K/8K -> viewer
-        // resolution) and HDR/wide-gamut colour conversion to RGB32. Legacy
-        // video processing does not scale YUV output reliably and skips HDR
-        // tone mapping, so prefer the advanced path.
-        let _ = attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1);
+        if gpu {
+            let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+            // Advanced video processing inserts the GPU video processor MFT,
+            // which performs high-quality scaling (including 4K/8K -> viewer
+            // resolution) and HDR/wide-gamut colour conversion to RGB32. Legacy
+            // video processing does not scale YUV output reliably and skips HDR
+            // tone mapping, so prefer the advanced path.
+            let _ = attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1);
+        }
         attrs
     };
 
@@ -627,7 +1332,7 @@ pub fn run_player(
     // only the displayed pixels are transferred back to the CPU.
     let mut nv12 = false;
     let mut configured = false;
-    {
+    if gpu {
         let rgb_type: IMFMediaType =
             unsafe { MFCreateMediaType().context("MFCreateMediaType failed")? };
         let ok = unsafe {
@@ -1676,6 +2381,26 @@ mod tests {
         let c = YuvColor::from_attrs(None, None, None, 1080, None);
         assert_eq!(c.matrix, YuvMatrix::Bt709);
         assert!(!c.full_range);
+    }
+
+    #[test]
+    fn ffmpeg_helpers_convert_nv12_and_parse_showinfo_pts() {
+        let mut src = vec![128u8; 4 * 4 * 3 / 2];
+        src[..16].fill(235);
+        let mut dst = vec![0u8; 4 * 4 * 4];
+        convert_nv12_flat_to_bgra(&src, 4, 4, YuvColor::default(), &mut dst).unwrap();
+        for px in dst.as_chunks::<4>().0 {
+            assert_eq!(px[3], 255);
+            assert!(px[0] >= 250 && px[1] >= 250 && px[2] >= 250, "pixel={px:?}");
+        }
+        assert!(convert_nv12_flat_to_bgra(&src, 3, 4, YuvColor::default(), &mut dst).is_err());
+        assert_eq!(
+            parse_showinfo_pts_ms(
+                "[Parsed_showinfo_3 @ 0x1] n: 1 pts: 17 pts_time:0.017 duration: 16"
+            ),
+            Some(17)
+        );
+        assert_eq!(parse_showinfo_pts_ms("no info here"), None);
     }
 
     #[test]

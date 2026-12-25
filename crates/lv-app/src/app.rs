@@ -1660,6 +1660,34 @@ fn format_date_compact(ts: i64) -> String {
 }
 
 /// Find VLC: standard install locations first, then PATH.
+fn find_ffmpeg() -> Option<PathBuf> {
+    let exe = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("FFMPEG_PATH") {
+        let p = PathBuf::from(path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if cfg!(windows) {
+        for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(dir) = std::env::var_os(var) {
+                candidates.push(PathBuf::from(&dir).join("ffmpeg").join("bin").join(exe));
+            }
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            candidates.push(dir.join(exe));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 fn find_vlc() -> Option<PathBuf> {
     let exe = if cfg!(windows) { "vlc.exe" } else { "vlc" };
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -2355,6 +2383,8 @@ pub struct LocalViewApp {
 
     /// Detected VLC executable (for "Open in VLC").
     vlc_path: Option<PathBuf>,
+    /// Detected FFmpeg executable (optional GPU video decode/scale backend).
+    ffmpeg_path: Option<PathBuf>,
     /// Streaming proxies kept alive after handing a video to VLC.
     vlc_handoffs: Vec<StreamProxy>,
     /// Temp files kept alive after handing a video/image to VLC.
@@ -2513,6 +2543,7 @@ impl LocalViewApp {
             last_controls_bump: None,
             toast_epoch: 0,
             vlc_path: find_vlc(),
+            ffmpeg_path: find_ffmpeg(),
             vlc_handoffs: Vec::new(),
             vlc_temp_files: Vec::new(),
             vlc_growing_handoffs: Vec::new(),
@@ -2931,6 +2962,12 @@ impl LocalViewApp {
 
     fn set_video_quality_pref(&mut self, value: &str, cx: &mut Context<Self>) {
         self.settings.video_quality = value.to_string();
+        self.save_settings();
+        cx.notify();
+    }
+
+    fn set_gpu_video_pref(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.video_gpu_acceleration = enabled;
         self.save_settings();
         cx.notify();
     }
@@ -4430,7 +4467,13 @@ impl LocalViewApp {
                             variants,
                         }) => {
                             let actual = proxy.video_quality().1;
-                            match VideoSession::spawn_url(&url, max_w, max_h) {
+                            match VideoSession::spawn_url(
+                                &url,
+                                max_w,
+                                max_h,
+                                app.settings.video_gpu_acceleration,
+                                app.ffmpeg_path.as_deref(),
+                            ) {
                                 Ok(session) => {
                                     let session = Arc::new(session);
                                     let rx = session.rx.clone();
@@ -4488,7 +4531,13 @@ impl LocalViewApp {
                             // Never launch VLC automatically: play in the built-in
                             // player. If decoding is unsupported, show the error and
                             // let the user choose the explicit VLC button.
-                            match VideoSession::spawn(&path, max_w, max_h) {
+                            match VideoSession::spawn(
+                                &path,
+                                max_w,
+                                max_h,
+                                app.settings.video_gpu_acceleration,
+                                app.ffmpeg_path.as_deref(),
+                            ) {
                                 Ok(session) => {
                                     let session = Arc::new(session);
                                     let rx = session.rx.clone();
@@ -4609,7 +4658,13 @@ impl LocalViewApp {
         max_h: u32,
         cx: &mut Context<Self>,
     ) {
-        match VideoSession::spawn(path, max_w, max_h) {
+        match VideoSession::spawn(
+            path,
+            max_w,
+            max_h,
+            self.settings.video_gpu_acceleration,
+            self.ffmpeg_path.as_deref(),
+        ) {
             Ok(session) => {
                 let session = Arc::new(session);
                 let rx = session.rx.clone();
@@ -5867,7 +5922,14 @@ impl LocalViewApp {
                         app.set_viewer_toast("Quality switch failed", cx);
                     }
                     Ok((proxy, url, (_, actual_h))) => {
-                        match VideoSession::spawn_url_at(&url, max_w, max_h, pos) {
+                        match VideoSession::spawn_url_at(
+                            &url,
+                            max_w,
+                            max_h,
+                            pos,
+                            app.settings.video_gpu_acceleration,
+                            app.ffmpeg_path.as_deref(),
+                        ) {
                             Ok(session) => {
                                 let session = Arc::new(session);
                                 let rx = session.rx.clone();
@@ -6149,7 +6211,14 @@ impl LocalViewApp {
                             app.stream_generation += 1;
                             let gen2 = app.stream_generation;
                             let (max_w, max_h) = app.video_limits();
-                            match VideoSession::spawn_url_at(&server_url, max_w, max_h, cur_pos) {
+                            match VideoSession::spawn_url_at(
+                                &server_url,
+                                max_w,
+                                max_h,
+                                cur_pos,
+                                app.settings.video_gpu_acceleration,
+                                app.ffmpeg_path.as_deref(),
+                            ) {
                                 Ok(session) => {
                                     let session = Arc::new(session);
                                     let rx = session.rx.clone();
@@ -6197,7 +6266,12 @@ impl LocalViewApp {
                                 let gen2 = app.stream_generation;
                                 let (max_w, max_h) = app.video_limits();
                                 match VideoSession::spawn_path_at(
-                                    &path, max_w, max_h, cur_pos,
+                                    &path,
+                                    max_w,
+                                    max_h,
+                                    cur_pos,
+                                    app.settings.video_gpu_acceleration,
+                                    app.ffmpeg_path.as_deref(),
                                 ) {
                                     Ok(session) => {
                                         let session = Arc::new(session);
@@ -10378,6 +10452,86 @@ impl LocalViewApp {
             ))
             .child(Self::settings_section_label("DEFAULT VIDEO QUALITY"))
             .child(list)
+            .child(Self::settings_section_label("VIDEO ACCELERATION"))
+            .child({
+                let gpu_on = self.settings.video_gpu_acceleration;
+                let ffmpeg_found = self.ffmpeg_path.is_some();
+                let desc = if ffmpeg_found {
+                    "On uses FFmpeg hardware decode and GPU scaling (CUDA/NVDEC) when available, with Media Foundation GPU processing as fallback. Applies to videos opened next."
+                } else {
+                    "On uses Media Foundation GPU video processing and hardware decode when available. Install FFmpeg for CUDA/NVDEC decoding. Applies to videos opened next."
+                };
+                div()
+                    .id("gpu-accel-toggle")
+                    .px_4()
+                    .py_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(paint(if gpu_on {
+                        pal().accent
+                    } else {
+                        pal().border
+                    }))
+                    .bg(paint(if gpu_on {
+                        pal().accent_dim
+                    } else {
+                        pal().surface_2
+                    }))
+                    .hover(|s| {
+                        s.bg(paint(if gpu_on {
+                            pal().accent_dim
+                        } else {
+                            pal().surface_3
+                        }))
+                    })
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(paint(if gpu_on {
+                                        pal().accent_text
+                                    } else {
+                                        pal().text
+                                    }))
+                                    .child("GPU video acceleration"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(paint(pal().muted))
+                                    .child(desc),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(paint(if gpu_on {
+                                pal().accent
+                            } else {
+                                pal().surface_3
+                            }))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(paint(if gpu_on { 0xffffff } else { pal().text }))
+                            .child(if gpu_on { "On" } else { "Off" }),
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        let next = !app.settings.video_gpu_acceleration;
+                        app.set_gpu_video_pref(next, cx);
+                    }))
+            })
             .child(
                 div()
                     .px_4()
@@ -10388,7 +10542,7 @@ impl LocalViewApp {
                     .border_color(paint(pal().border))
                     .text_xs()
                     .text_color(paint(pal().muted))
-                    .child("While a video is playing, open the quality menu at the right end of the seek bar to switch between Auto / Original and every available stream resolution (for example 1080p / 720p / 480p / 360p / 240p) without losing your place."),
+                    .child("While a video is playing, open the quality menu in the player controls to switch between Auto / Original and every available stream resolution (for example 1080p / 720p / 480p / 360p / 240p) without losing your place."),
             )
             .into_any_element()
     }

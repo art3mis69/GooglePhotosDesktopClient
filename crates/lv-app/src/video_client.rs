@@ -49,8 +49,21 @@ fn find_lv_video_exe() -> Option<PathBuf> {
 }
 
 impl VideoSession {
-    pub fn spawn(media_path: &Path, max_w: u32, max_h: u32) -> anyhow::Result<Self> {
-        Self::spawn_inner(media_path.to_string_lossy().as_ref(), max_w, max_h, 0)
+    pub fn spawn(
+        media_path: &Path,
+        max_w: u32,
+        max_h: u32,
+        gpu: bool,
+        ffmpeg: Option<&Path>,
+    ) -> anyhow::Result<Self> {
+        Self::spawn_inner(
+            media_path.to_string_lossy().as_ref(),
+            max_w,
+            max_h,
+            0,
+            gpu,
+            ffmpeg,
+        )
     }
 
     /// Like [`VideoSession::spawn`], starting playback at `start_ms`.
@@ -60,27 +73,51 @@ impl VideoSession {
         max_w: u32,
         max_h: u32,
         start_ms: u64,
+        gpu: bool,
+        ffmpeg: Option<&Path>,
     ) -> anyhow::Result<Self> {
         Self::spawn_inner(
             media_path.to_string_lossy().as_ref(),
             max_w,
             max_h,
             start_ms,
+            gpu,
+            ffmpeg,
         )
     }
 
     /// Spawn lv-video with a URL (e.g. the localhost stream proxy) as the media source.
-    pub fn spawn_url(url: &str, max_w: u32, max_h: u32) -> anyhow::Result<Self> {
-        Self::spawn_inner(url, max_w, max_h, 0)
+    pub fn spawn_url(
+        url: &str,
+        max_w: u32,
+        max_h: u32,
+        gpu: bool,
+        ffmpeg: Option<&Path>,
+    ) -> anyhow::Result<Self> {
+        Self::spawn_inner(url, max_w, max_h, 0, gpu, ffmpeg)
     }
 
     /// Like [`VideoSession::spawn_url`], starting playback at `start_ms`.
     /// Used when switching video quality mid-playback.
-    pub fn spawn_url_at(url: &str, max_w: u32, max_h: u32, start_ms: u64) -> anyhow::Result<Self> {
-        Self::spawn_inner(url, max_w, max_h, start_ms)
+    pub fn spawn_url_at(
+        url: &str,
+        max_w: u32,
+        max_h: u32,
+        start_ms: u64,
+        gpu: bool,
+        ffmpeg: Option<&Path>,
+    ) -> anyhow::Result<Self> {
+        Self::spawn_inner(url, max_w, max_h, start_ms, gpu, ffmpeg)
     }
 
-    fn spawn_inner(media_arg: &str, max_w: u32, max_h: u32, start_ms: u64) -> anyhow::Result<Self> {
+    fn spawn_inner(
+        media_arg: &str,
+        max_w: u32,
+        max_h: u32,
+        start_ms: u64,
+        gpu: bool,
+        ffmpeg: Option<&Path>,
+    ) -> anyhow::Result<Self> {
         let exe_name = if cfg!(windows) {
             "lv-video.exe"
         } else {
@@ -99,6 +136,10 @@ impl VideoSession {
             .arg(max_h.clamp(240, MAX_FRAME_HEIGHT).to_string());
         if start_ms > 0 {
             cmd.arg("--start-ms").arg(start_ms.to_string());
+        }
+        cmd.arg("--gpu").arg(if gpu { "on" } else { "off" });
+        if let Some(ffmpeg) = ffmpeg {
+            cmd.arg("--ffmpeg").arg(ffmpeg);
         }
         let mut child = cmd
             .stdin(Stdio::piped())
