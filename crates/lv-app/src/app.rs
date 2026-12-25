@@ -10595,6 +10595,8 @@ impl LocalViewApp {
                     .gap_4()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -10618,6 +10620,7 @@ impl LocalViewApp {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px_3()
                             .py_1p5()
                             .rounded_md()
@@ -11015,6 +11018,8 @@ impl LocalViewApp {
                     .gap_3()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -11041,6 +11046,7 @@ impl LocalViewApp {
                     .child(
                         div()
                             .id("settings-clear-search-history")
+                            .flex_shrink_0()
                             .px_3()
                             .py_2()
                             .rounded_md()
@@ -14001,6 +14007,27 @@ impl LocalViewApp {
                                 .on_click(cx.listener(|app, _, _, cx| app.open_current_in_vlc(cx))),
                         )
                     })
+                    .when(is_video, |el| {
+                        el.child(
+                            div()
+                                .id("viewer-fullscreen")
+                                .px_2p5()
+                                .py_1()
+                                .rounded_md()
+                                .hover(|s| s.bg(rgba(0xffffff1a)))
+                                .text_xs()
+                                .text_color(paint(0xffffff))
+                                .cursor_pointer()
+                                .child(if self.viewer_fullscreen {
+                                    "Exit fullscreen"
+                                } else {
+                                    "Fullscreen"
+                                })
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.toggle_fullscreen(window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .id("viewer-next")
@@ -14021,7 +14048,6 @@ impl LocalViewApp {
                 .top_0()
                 .left_0()
                 .size_full()
-                .relative()
                 .bg(paint(pal().viewer_bg))
                 .overflow_hidden()
                 .on_mouse_move(
