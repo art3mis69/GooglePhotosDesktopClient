@@ -5,8 +5,7 @@ use gpui::{
     AnyElement, AppContext, Context, FocusHandle, Focusable, FontWeight, ImageSource,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Render,
     RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, WindowAppearance, div, img, linear_color_stop, linear_gradient, point, px, relative,
-    rgba,
+    Window, WindowAppearance, div, img, point, px, relative, rgba,
 };
 use image::{Frame, RgbaImage};
 use lv_core::{
@@ -33,6 +32,35 @@ const SIDEBAR_WIDTH: f32 = 204.0;
 const TOPBAR_HEIGHT: f32 = 52.0;
 const TOOLBAR_HEIGHT: f32 = 44.0;
 const STATUSBAR_HEIGHT: f32 = 26.0;
+const VIEWER_PAD: f32 = 16.0;
+const PLAYER_GAP: f32 = 8.0;
+const PLAYER_QUALITY_W: f32 = 96.0;
+const PLAYER_CC_W: f32 = 64.0;
+const PLAYER_MUTE_W: f32 = 64.0;
+const PLAYER_SLIDER_W: f32 = 96.0;
+const PLAYER_PCT_W: f32 = 42.0;
+const PLAYER_FS_W: f32 = 90.0;
+const PLAYER_VLC_W: f32 = 46.0;
+
+fn player_volume_slider_bounds(window_w: f32) -> (f32, f32) {
+    let right_total = PLAYER_QUALITY_W
+        + PLAYER_CC_W
+        + PLAYER_MUTE_W
+        + PLAYER_SLIDER_W
+        + PLAYER_PCT_W
+        + PLAYER_FS_W
+        + PLAYER_VLC_W
+        + 6.0 * PLAYER_GAP;
+    let right_start = window_w - VIEWER_PAD - right_total;
+    let slider_start = right_start
+        + PLAYER_QUALITY_W
+        + PLAYER_GAP
+        + PLAYER_CC_W
+        + PLAYER_GAP
+        + PLAYER_MUTE_W
+        + PLAYER_GAP;
+    (slider_start, PLAYER_SLIDER_W)
+}
 const TARGET_ROW_HEIGHT: f32 = 196.0;
 const TILE_GAP: f32 = 8.0;
 const MAX_INFLIGHT_THUMBS: usize = 12;
@@ -2109,6 +2137,8 @@ struct ViewerState {
     video: Option<Arc<VideoSession>>,
     video_frame: Option<Arc<RenderImage>>,
     video_playing: bool,
+    /// True after the video reached EOF; pressing Play restarts it.
+    video_ended: bool,
     video_pos_ms: u64,
     video_duration_ms: u64,
     video_volume: f32,
@@ -2163,6 +2193,8 @@ struct ViewerState {
     controls_visible: bool,
     /// True while the seek-bar thumb is being dragged with the mouse.
     seek_dragging: bool,
+    /// True while the volume slider is being dragged with the mouse.
+    volume_dragging: bool,
     /// Last position (ms) actually sent to the player while dragging, used to
     /// throttle seek commands during a drag.
     seek_drag_sent_ms: Option<u64>,
@@ -2186,6 +2218,7 @@ impl ViewerState {
             video: None,
             video_frame: None,
             video_playing: false,
+            video_ended: false,
             video_pos_ms: 0,
             video_duration_ms: 0,
             video_volume: 1.0,
@@ -2215,6 +2248,7 @@ impl ViewerState {
             subtitle_path: None,
             controls_visible: true,
             seek_dragging: false,
+            volume_dragging: false,
             seek_drag_sent_ms: None,
             label_edit: None,
         }
@@ -2382,9 +2416,6 @@ pub struct LocalViewApp {
     /// can be discarded.
     stream_generation: u64,
     /// Epoch for the IINA-style auto-hide timer of the viewer controls.
-    controls_epoch: u64,
-    /// Last time mouse activity bumped the controls timer.
-    last_controls_bump: Option<std::time::Instant>,
     /// Epoch for auto-clearing the viewer toast.
     toast_epoch: u64,
 
@@ -2546,8 +2577,6 @@ impl LocalViewApp {
             settings_tab: SettingsTab::default(),
             system_dark,
             stream_generation: 0,
-            controls_epoch: 0,
-            last_controls_bump: None,
             toast_epoch: 0,
             vlc_path: find_vlc(),
             ffmpeg_path: find_ffmpeg(),
@@ -4740,6 +4769,7 @@ impl LocalViewApp {
                                     v.video_duration_ms = duration_ms;
                                 }
                                 v.video_playing = true;
+                                v.video_ended = false;
                                 v.video_error = None;
                             }
                             VideoMessage::Frame {
@@ -4749,6 +4779,7 @@ impl LocalViewApp {
                                 bgra,
                             } => {
                                 v.video_pos_ms = position_ms;
+                                v.video_ended = false;
                                 let old = v.video_frame.take();
                                 v.video_frame = bgra_to_render_image(width, height, bgra);
                                 if let Some(prev) = old {
@@ -4764,6 +4795,7 @@ impl LocalViewApp {
                             }
                             VideoMessage::Ended => {
                                 v.video_playing = false;
+                                v.video_ended = true;
                                 if let Some(ref s) = v.video {
                                     s.stop();
                                 }
@@ -5580,6 +5612,16 @@ impl LocalViewApp {
     // -----------------------------------------------------------------------
 
     fn toggle_play_pause(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = self.viewer.as_ref()
+            && v.video.is_none()
+            && v.video_ended
+        {
+            let item_id = v.item_id;
+            if let Some(idx) = self.items.iter().position(|w| w.id() == item_id) {
+                self.open_viewer(idx, cx);
+            }
+            return;
+        }
         let Some(ref mut v) = self.viewer else { return };
         let Some(ref session) = v.video else { return };
         v.video_playing = !v.video_playing;
@@ -5609,16 +5651,27 @@ impl LocalViewApp {
         )
     }
 
+    fn volume_from_window_x(&mut self, window_x: f32, window_w: f32, cx: &mut Context<Self>) {
+        let (start, width) = player_volume_slider_bounds(window_w);
+        let level = ((window_x - start) / width.max(1.0)).clamp(0.0, 1.0);
+        if let Some(v) = self.viewer.as_mut() {
+            v.video_volume = level;
+            if let Some(ref session) = v.video {
+                session.send(VideoCommand::Volume { level });
+            }
+        }
+        cx.notify();
+    }
+
     /// Map a window x coordinate on the seek-bar row to a media position (the
-    /// track starts 32 px from the window edge: 16 px overlay padding + 16 px
-    /// pill padding).
+    /// track is inset by VIEWER_PAD on each side).
     fn seek_bar_to_window_x(&mut self, window_x: f32, track_w: f32, cx: &mut Context<Self>) {
         let mut clamped = false;
         if let Some(v) = self.viewer.as_mut() {
             if v.video_duration_ms == 0 {
                 return;
             }
-            let frac = ((window_x - 32.0) / track_w.max(1.0)).clamp(0.0, 1.0);
+            let frac = ((window_x - VIEWER_PAD) / track_w.max(1.0)).clamp(0.0, 1.0);
             let mut target_ms = (frac * v.video_duration_ms as f32) as u64;
             if let Some(limit) = Self::buffered_seek_limit(v)
                 && target_ms > limit
@@ -5795,66 +5848,6 @@ impl LocalViewApp {
                     && v.toast.is_some()
                 {
                     v.toast = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// IINA-style on-screen controller: any pointer activity reveals the
-    /// overlay controls and restarts a short auto-hide timer (only while a
-    /// video is actively playing and no panel/menu is open).
-    fn note_controls_activity(&mut self, cx: &mut Context<Self>) {
-        let now = std::time::Instant::now();
-        if let Some(t) = self.last_controls_bump
-            && now.duration_since(t) < std::time::Duration::from_millis(300)
-        {
-            if self.viewer.as_ref().is_some_and(|v| !v.controls_visible) {
-                if let Some(v) = self.viewer.as_mut() {
-                    v.controls_visible = true;
-                }
-                cx.notify();
-            }
-            return;
-        }
-        self.last_controls_bump = Some(now);
-        self.controls_epoch += 1;
-        let epoch = self.controls_epoch;
-        let mut changed = false;
-        if let Some(v) = self.viewer.as_mut()
-            && !v.controls_visible
-        {
-            v.controls_visible = true;
-            changed = true;
-        }
-        if changed {
-            cx.notify();
-        }
-        cx.spawn(async move |this, cx| {
-            cx.background_spawn(async {
-                std::thread::sleep(std::time::Duration::from_millis(2600));
-            })
-            .await;
-            let _ = this.update(cx, |app, cx| {
-                if app.controls_epoch != epoch {
-                    return;
-                }
-                if app.settings_open || app.add_account.is_some() {
-                    return;
-                }
-                let hide = app.viewer.as_ref().is_some_and(|v| {
-                    v.video.is_some()
-                        && v.video_playing
-                        && !v.quality_menu_open
-                        && !v.show_info
-                        && v.caption_edit.is_none()
-                });
-                if hide
-                    && let Some(v) = app.viewer.as_mut()
-                    && v.controls_visible
-                {
-                    v.controls_visible = false;
                     cx.notify();
                 }
             });
@@ -13034,6 +13027,7 @@ impl LocalViewApp {
         let dur_label = format_duration(v.video_duration_ms);
         let playing = v.video_playing;
         let has_video_session = v.video.is_some();
+        let video_active = is_video && (has_video_session || v.video_ended);
         let video_duration_ms = v.video_duration_ms;
         let video_pos_ms = v.video_pos_ms;
         let video_volume = v.video_volume;
@@ -13557,8 +13551,8 @@ impl LocalViewApp {
                     .id("quality-menu")
                     .occlude()
                     .absolute()
-                    .right(px(24.0))
-                    .bottom(px(92.0))
+                    .right(px(16.0))
+                    .bottom(px(12.0))
                     .w(px(288.0))
                     .p_2()
                     .rounded_xl()
@@ -13591,8 +13585,8 @@ impl LocalViewApp {
         } else {
             None
         };
-        // The seek track is inset 32px on each side (matching the drag math).
-        let seek_track_w = (f32::from(window.viewport_size().width) - 64.0).max(1.0);
+        // The seek track is inset by VIEWER_PAD on each side (matches the drag math).
+        let seek_track_w = (f32::from(window.viewport_size().width) - 2.0 * VIEWER_PAD).max(1.0);
 
         // ---- Seek bar (video only) ----
         let seek_bar = if is_video && has_video_session && video_duration_ms > 0 {
@@ -13653,68 +13647,23 @@ impl LocalViewApp {
             None => format!("Out of current view ({} items)", item_count),
         };
 
-        // ---- Media area (body + paused overlay + info overlay) ----
-        let media_area = div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .relative()
-            .overflow_hidden()
-            // Click layer for the media itself; the info card is a sibling on
-            // top so interacting with it never toggles playback.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(is_video && has_video_session, |el| {
-                        el.cursor_pointer().on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
-                                app.note_controls_activity(cx);
-                                if ev.click_count >= 2 {
-                                    app.toggle_fullscreen(window, cx);
-                                    app.toggle_play_pause(cx);
-                                } else {
-                                    app.toggle_play_pause(cx);
-                                }
-                            }),
-                        )
-                    })
-                    .child(body),
-            )
-            .when_some(info_card, |el, card| el.child(card));
-
-        // IINA-style overlay controls: shown on pointer activity, auto-hidden
-        // while a video is playing; always visible when paused, for images, or
-        // while a stream is still loading.
-        let controls_shown = v.controls_visible || !(is_video && has_video_session && playing);
-
+        // ---- Classic player layout: title strip / video stage / control panel ----
         let top_overlay = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(76.0))
-            .px_5()
-            .pt_2()
+            .h(px(44.0))
+            .flex_shrink_0()
+            .w_full()
+            .px_4()
             .flex()
             .items_center()
             .gap_3()
-            .bg(linear_gradient(
-                180.0,
-                linear_color_stop(rgba(0x000000cc), 0.0),
-                linear_color_stop(rgba(0x00000000), 1.0),
-            ))
+            .bg(paint(0x101014))
+            .border_b_1()
+            .border_color(rgba(0xffffff14))
             .child(
                 div()
                     .id("viewer-close")
                     .px_3()
-                    .py_1p5()
+                    .py_1()
                     .rounded_md()
                     .hover(|s| s.bg(rgba(0xffffff1a)))
                     .text_sm()
@@ -13760,7 +13709,7 @@ impl LocalViewApp {
                             div()
                                 .id("viewer-zoom-out")
                                 .px_2p5()
-                                .py_1p5()
+                                .py_1()
                                 .rounded_md()
                                 .hover(|s| s.bg(rgba(0xffffff1a)))
                                 .text_sm()
@@ -13787,7 +13736,7 @@ impl LocalViewApp {
                             div()
                                 .id("viewer-zoom-in")
                                 .px_2p5()
-                                .py_1p5()
+                                .py_1()
                                 .rounded_md()
                                 .hover(|s| s.bg(rgba(0xffffff1a)))
                                 .text_sm()
@@ -13807,7 +13756,7 @@ impl LocalViewApp {
                             div()
                                 .id("viewer-open-default")
                                 .px_2p5()
-                                .py_1p5()
+                                .py_1()
                                 .rounded_md()
                                 .hover(|s| s.bg(rgba(0xffffff1a)))
                                 .text_xs()
@@ -13823,7 +13772,7 @@ impl LocalViewApp {
                         div()
                             .id("viewer-tags-top")
                             .px_2p5()
-                            .py_1p5()
+                            .py_1()
                             .rounded_md()
                             .hover(|s| s.bg(rgba(0xffffff1a)))
                             .text_xs()
@@ -13841,7 +13790,7 @@ impl LocalViewApp {
                         div()
                             .id("viewer-info-top")
                             .px_2p5()
-                            .py_1p5()
+                            .py_1()
                             .rounded_md()
                             .when(show_info, |s| s.bg(paint(pal().accent_dim)))
                             .hover(|s| s.bg(rgba(0xffffff1a)))
@@ -13857,34 +13806,135 @@ impl LocalViewApp {
                     ),
             );
 
-        let bottom_overlay = div()
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .right_0()
+        // Video stage: fills all space between the title strip and control panel.
+        let media_area = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .relative()
+            .overflow_hidden()
+            .bg(paint(0x000000))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(video_active, |el| {
+                        el.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
+                                if ev.click_count >= 2 {
+                                    app.toggle_fullscreen(window, cx);
+                                } else {
+                                    app.toggle_play_pause(cx);
+                                }
+                            }),
+                        )
+                    })
+                    .child(body),
+            )
+            .when_some(info_card, |el, card| el.child(card))
+            .when_some(subtitle_text, |el, text| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom(px(16.0))
+                        .left(px(48.0))
+                        .right(px(48.0))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w(px(980.0))
+                                .px_3()
+                                .py_1p5()
+                                .rounded_md()
+                                .bg(rgba(0x000000c0))
+                                .text_color(paint(0xffffff))
+                                .text_sm()
+                                .text_center()
+                                .child(text),
+                        ),
+                )
+            })
+            .when_some(toast, |el, t| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(14.0))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .px_4()
+                                .py_1p5()
+                                .rounded_full()
+                                .bg(paint(0x1b1b22))
+                                .border_1()
+                                .border_color(rgba(0xffffff1f))
+                                .shadow_sm()
+                                .text_xs()
+                                .text_color(paint(0xffffff))
+                                .child(t),
+                        ),
+                )
+            })
+            .when(quality_menu_open, |el| {
+                el.child(
+                    div()
+                        .id("quality-menu-backdrop")
+                        .occlude()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|app, _, _, cx| {
+                                if let Some(v) = app.viewer.as_mut() {
+                                    v.quality_menu_open = false;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .when_some(quality_menu, |el2, qm| el2.child(qm))
+            });
+
+        let has_quality_btn = quality_btn.is_some();
+        let bottom_panel = div()
+            .flex_shrink_0()
+            .w_full()
             .px_4()
-            .pt_10()
-            .pb_4()
-            .bg(linear_gradient(
-                180.0,
-                linear_color_stop(rgba(0x00000000), 0.0),
-                linear_color_stop(rgba(0x000000e6), 1.0),
-            ))
+            .pt_3()
+            .pb_3()
+            .bg(paint(0x101014))
+            .border_t_1()
+            .border_color(rgba(0xffffff14))
             .flex()
             .flex_col()
             .gap_2()
-            .when_some(seek_bar, |el, bar| el.child(div().px_4().child(bar)))
+            .when_some(seek_bar, |el, bar| el.child(bar))
             .child(
                 div()
-                    .px_4()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap_2()
                     .child(
                         div()
                             .id("viewer-prev")
-                            .px_2p5()
-                            .py_1()
+                            .w(px(52.0))
+                            .h(px(32.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .rounded_md()
                             .hover(|s| s.bg(rgba(0xffffff1a)))
                             .text_sm()
@@ -13893,12 +13943,16 @@ impl LocalViewApp {
                             .child("Prev")
                             .on_click(cx.listener(|app, _, _, cx| app.navigate_viewer(-1, cx))),
                     )
-                    .when(is_video && has_video_session, |el| {
+                    .when(video_active, |el| {
                         el.child(
                             div()
                                 .id("video-toggle-play")
-                                .px_4()
-                                .py_1p5()
+                                .w(px(84.0))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded_full()
                                 .bg(paint(pal().accent))
                                 .hover(|s| s.bg(paint(pal().accent_hover)))
@@ -13909,14 +13963,45 @@ impl LocalViewApp {
                                 .child(if playing { "Pause" } else { "Play" })
                                 .on_click(cx.listener(|app, _, _, cx| app.toggle_play_pause(cx))),
                         )
+                    })
+                    .child(
+                        div()
+                            .id("viewer-next")
+                            .w(px(52.0))
+                            .h(px(32.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .hover(|s| s.bg(rgba(0xffffff1a)))
+                            .text_sm()
+                            .text_color(paint(0xffffff))
+                            .cursor_pointer()
+                            .child("Next")
+                            .on_click(cx.listener(|app, _, _, cx| app.navigate_viewer(1, cx))),
+                    )
+                    .when(video_active, |el| {
+                        el.child(
+                            div()
+                                .w(px(1.0))
+                                .h(px(20.0))
+                                .mx_1()
+                                .flex_shrink_0()
+                                .bg(rgba(0xffffff20)),
+                        )
                         .child(
                             div()
                                 .id("video-back-10")
-                                .px_2p5()
-                                .py_1()
+                                .w(px(52.0))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded_md()
                                 .hover(|s| s.bg(rgba(0xffffff1a)))
-                                .text_sm()
+                                .text_xs()
                                 .text_color(paint(0xffffff))
                                 .cursor_pointer()
                                 .child("-10s")
@@ -13927,11 +14012,15 @@ impl LocalViewApp {
                         .child(
                             div()
                                 .id("video-fwd-10")
-                                .px_2p5()
-                                .py_1()
+                                .w(px(52.0))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded_md()
                                 .hover(|s| s.bg(rgba(0xffffff1a)))
-                                .text_sm()
+                                .text_xs()
                                 .text_color(paint(0xffffff))
                                 .cursor_pointer()
                                 .child("+10s")
@@ -13941,20 +14030,43 @@ impl LocalViewApp {
                         )
                         .child(
                             div()
-                                .px_1p5()
+                                .w(px(96.0))
+                                .flex_shrink_0()
+                                .px_1()
                                 .text_xs()
                                 .text_color(paint(0xd4d4dc))
                                 .child(format!("{pos_label} / {dur_label}")),
                         )
                     })
                     .child(div().flex_1())
-                    .when_some(quality_btn, |el, qb| el.child(qb))
                     .when(is_video, |el| {
                         el.child(
                             div()
+                                .w(px(PLAYER_QUALITY_W))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when_some(quality_btn, |slot, qb| slot.child(qb))
+                                .when(!has_quality_btn, |slot| {
+                                    slot.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(paint(0x8f8f9c))
+                                            .child("Original"),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
                                 .id("viewer-subtitles")
-                                .px_2p5()
-                                .py_1()
+                                .w(px(PLAYER_CC_W))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded_md()
                                 .when(subtitle_on, |s| s.bg(paint(pal().accent_dim)))
                                 .hover(|s| s.bg(rgba(0xffffff1a)))
@@ -13967,37 +14079,112 @@ impl LocalViewApp {
                                     0xffffff
                                 }))
                                 .cursor_pointer()
-                                .child(if has_subtitle_cues {
-                                    if subtitle_on { "CC on" } else { "CC off" }
+                                .child(if subtitle_on {
+                                    "CC on"
+                                } else if has_subtitle_cues {
+                                    "CC off"
                                 } else {
-                                    "Add CC"
+                                    "CC +"
                                 })
                                 .on_click(cx.listener(|app, _, _, cx| app.toggle_subtitles(cx))),
                         )
-                        .when(has_video_session, |el| {
-                            el.child(
-                                div()
-                                    .id("video-vol-toggle")
-                                    .px_2p5()
-                                    .py_1()
-                                    .rounded_full()
-                                    .hover(|s| s.bg(rgba(0xffffff1a)))
-                                    .text_xs()
-                                    .text_color(paint(0xffffff))
-                                    .cursor_pointer()
-                                    .child(if video_volume > 0.0 {
-                                        format!("Vol {}%", (video_volume * 100.0).round())
-                                    } else {
-                                        "Muted".to_string()
-                                    })
-                                    .on_click(cx.listener(|app, _, _, cx| app.toggle_mute(cx))),
-                            )
-                        })
+                        .child(
+                            div()
+                                .id("video-vol-toggle")
+                                .w(px(PLAYER_MUTE_W))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .hover(|s| s.bg(rgba(0xffffff1a)))
+                                .text_xs()
+                                .text_color(paint(0xffffff))
+                                .cursor_pointer()
+                                .child(if video_volume > 0.0 { "Mute" } else { "Unmute" })
+                                .on_click(cx.listener(|app, _, _, cx| app.toggle_mute(cx))),
+                        )
+                        .child(
+                            div()
+                                .id("video-volume-slider")
+                                .w(px(PLAYER_SLIDER_W))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .relative()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(4.0))
+                                        .rounded_full()
+                                        .bg(rgba(0xffffff33))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(video_volume.clamp(0.0, 1.0)))
+                                                .rounded_full()
+                                                .bg(paint(pal().accent)),
+                                        ),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
+                                        if let Some(v) = app.viewer.as_mut() {
+                                            v.volume_dragging = true;
+                                        }
+                                        app.volume_from_window_x(
+                                            f32::from(ev.position.x),
+                                            f32::from(window.viewport_size().width),
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(PLAYER_PCT_W))
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_center()
+                                .text_xs()
+                                .text_color(paint(0xb8b8c4))
+                                .child(format!("{}%", (video_volume * 100.0).round())),
+                        )
+                        .child(
+                            div()
+                                .id("viewer-fullscreen")
+                                .w(px(PLAYER_FS_W))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .hover(|s| s.bg(rgba(0xffffff1a)))
+                                .text_xs()
+                                .text_color(paint(0xffffff))
+                                .cursor_pointer()
+                                .child(if self.viewer_fullscreen {
+                                    "Windowed"
+                                } else {
+                                    "Fullscreen"
+                                })
+                                .on_click(cx.listener(|app, _, window, cx| {
+                                    app.toggle_fullscreen(window, cx)
+                                })),
+                        )
                         .child(
                             div()
                                 .id("viewer-open-vlc")
-                                .px_2p5()
-                                .py_1()
+                                .w(px(PLAYER_VLC_W))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded_md()
                                 .hover(|s| s.bg(rgba(0xffffff1a)))
                                 .text_xs()
@@ -14006,42 +14193,9 @@ impl LocalViewApp {
                                 .child("VLC")
                                 .on_click(cx.listener(|app, _, _, cx| app.open_current_in_vlc(cx))),
                         )
-                    })
-                    .when(is_video, |el| {
-                        el.child(
-                            div()
-                                .id("viewer-fullscreen")
-                                .px_2p5()
-                                .py_1()
-                                .rounded_md()
-                                .hover(|s| s.bg(rgba(0xffffff1a)))
-                                .text_xs()
-                                .text_color(paint(0xffffff))
-                                .cursor_pointer()
-                                .child(if self.viewer_fullscreen {
-                                    "Exit fullscreen"
-                                } else {
-                                    "Fullscreen"
-                                })
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    app.toggle_fullscreen(window, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("viewer-next")
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .hover(|s| s.bg(rgba(0xffffff1a)))
-                            .text_sm()
-                            .text_color(paint(0xffffff))
-                            .cursor_pointer()
-                            .child("Next")
-                            .on_click(cx.listener(|app, _, _, cx| app.navigate_viewer(1, cx))),
-                    ),
+                    }),
             );
+
         Some(
             div()
                 .absolute()
@@ -14050,16 +14204,28 @@ impl LocalViewApp {
                 .size_full()
                 .bg(paint(pal().viewer_bg))
                 .overflow_hidden()
+                .flex()
+                .flex_col()
                 .on_mouse_move(
-                    cx.listener(move |app, ev: &gpui::MouseMoveEvent, _window, cx| {
-                        app.note_controls_activity(cx);
+                    cx.listener(move |app, ev: &gpui::MouseMoveEvent, window, cx| {
                         let Some(v) = app.viewer.as_ref() else { return };
+                        if v.volume_dragging {
+                            if ev.pressed_button != Some(MouseButton::Left) {
+                                if let Some(v) = app.viewer.as_mut() {
+                                    v.volume_dragging = false;
+                                }
+                                return;
+                            }
+                            app.volume_from_window_x(
+                                f32::from(ev.position.x),
+                                f32::from(window.viewport_size().width),
+                                cx,
+                            );
+                            return;
+                        }
                         if !v.seek_dragging {
                             return;
                         }
-                        // Dragging: update the thumb/position label continuously,
-                        // but throttle seek commands (each one re-seeks the decoder)
-                        // to every ~700 ms; mouse-up sends the final exact target.
                         if ev.pressed_button != Some(MouseButton::Left) {
                             if let Some(v) = app.viewer.as_mut() {
                                 v.seek_dragging = false;
@@ -14067,8 +14233,9 @@ impl LocalViewApp {
                             }
                             return;
                         }
-                        let frac = ((f32::from(ev.position.x) - 32.0) / seek_track_w.max(1.0))
-                            .clamp(0.0, 1.0);
+                        let frac = ((f32::from(ev.position.x) - VIEWER_PAD)
+                            / seek_track_w.max(1.0))
+                        .clamp(0.0, 1.0);
                         let mut pos = (frac * v.video_duration_ms as f32) as u64;
                         if let Some(limit) = Self::buffered_seek_limit(v) {
                             pos = pos.min(limit);
@@ -14086,111 +14253,37 @@ impl LocalViewApp {
                 )
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(move |app, ev: &gpui::MouseUpEvent, _window, cx| {
-                        let was_dragging = app.viewer.as_mut().is_some_and(|v| {
-                            let d = v.seek_dragging;
-                            v.seek_dragging = false;
-                            v.seek_drag_sent_ms = None;
-                            d
-                        });
-                        if was_dragging {
+                    cx.listener(move |app, ev: &gpui::MouseUpEvent, window, cx| {
+                        let (was_seek, was_volume) = app
+                            .viewer
+                            .as_mut()
+                            .map(|v| {
+                                let s = v.seek_dragging;
+                                let vol = v.volume_dragging;
+                                v.seek_dragging = false;
+                                v.volume_dragging = false;
+                                v.seek_drag_sent_ms = None;
+                                (s, vol)
+                            })
+                            .unwrap_or((false, false));
+                        if was_seek {
                             app.seek_bar_to_window_x(f32::from(ev.position.x), seek_track_w, cx);
+                        }
+                        if was_volume {
+                            app.volume_from_window_x(
+                                f32::from(ev.position.x),
+                                f32::from(window.viewport_size().width),
+                                cx,
+                            );
                         }
                     }),
                 )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|app, _, _, cx| app.note_controls_activity(cx)),
-                )
-                // ---- media stage (fills the whole viewer) ----
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .child(media_area),
-                )
-                // ---- subtitle overlay (external SRT / VTT) ----
-                .when_some(subtitle_text, |el, text| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .bottom(px(92.0))
-                            .left(px(48.0))
-                            .right(px(48.0))
-                            .flex()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .max_w(px(980.0))
-                                    .px_3()
-                                    .py_1p5()
-                                    .rounded_md()
-                                    .bg(rgba(0x000000c0))
-                                    .text_color(paint(0xffffff))
-                                    .text_sm()
-                                    .text_center()
-                                    .child(text),
-                            ),
-                    )
-                })
-                // ---- floating overlays ----
-                .when(controls_shown, |el| el.child(top_overlay))
-                .when(controls_shown, |el| el.child(bottom_overlay))
-                // ---- OSD toast (visible even when controls are hidden) ----
-                .when_some(toast, |el, t| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .top(px(70.0))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .px_4()
-                                    .py_1p5()
-                                    .rounded_full()
-                                    .bg(paint(pal().surface_2))
-                                    .border_1()
-                                    .border_color(paint(pal().border))
-                                    .shadow_sm()
-                                    .text_xs()
-                                    .text_color(paint(pal().text))
-                                    .child(t),
-                            ),
-                    )
-                })
-                // ---- quality menu (popup above the seek bar) ----
-                .when(quality_menu_open, |el| {
-                    el.child(
-                        div()
-                            .id("quality-menu-backdrop")
-                            .occlude()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|app, _, _, cx| {
-                                    if let Some(v) = app.viewer.as_mut() {
-                                        v.quality_menu_open = false;
-                                    }
-                                    cx.notify();
-                                }),
-                            ),
-                    )
-                    .when_some(quality_menu, |el2, qm| el2.child(qm))
-                }),
+                .child(top_overlay)
+                .child(media_area)
+                .child(bottom_panel),
         )
     }
 }
-
 impl Render for LocalViewApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Keep the active palette in sync with the OS appearance + chosen theme.
