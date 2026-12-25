@@ -5,7 +5,8 @@ use gpui::{
     AnyElement, AppContext, Context, FocusHandle, Focusable, FontWeight, ImageSource,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Render,
     RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, WindowAppearance, div, img, point, px, relative, rgba,
+    Window, WindowAppearance, div, img, linear_color_stop, linear_gradient, point, px, relative,
+    rgba,
 };
 use image::{Frame, RgbaImage};
 use lv_core::{
@@ -1178,6 +1179,12 @@ impl OriginalContainer {
         matches!(self, OriginalContainer::FaststartMp4)
     }
 
+    /// Matroska/WebM can be streamed sequentially by the FFmpeg GPU backend
+    /// from the growing-file server while the download continues.
+    fn can_stream_with_ffmpeg(&self) -> bool {
+        matches!(self, OriginalContainer::Other(n) if n == "MKV" || n.contains("WebM"))
+    }
+
     fn label(&self) -> String {
         match self {
             OriginalContainer::Pending => "detecting...".to_string(),
@@ -1250,7 +1257,7 @@ fn inspect_original_container(path: &Path) -> (OriginalContainer, u64) {
     }
     // Matroska / WebM EBML magic.
     if head[0] == 0x1a && head[1] == 0x45 && head[2] == 0xdf && head[3] == 0xa3 {
-        return (OriginalContainer::Other("MKV".into()), 0);
+        return (OriginalContainer::Other("WebM/MKV".into()), 0);
     }
     if &head[0..4] == b"RIFF" {
         return (OriginalContainer::Other("AVI".into()), 0);
@@ -2234,12 +2241,9 @@ enum CloudVideoStart {
         url: String,
         manifest: String,
         variants: Vec<DashVideoVariant>,
-        /// The saved preference is Original: play this preview while the
-        /// original downloads in the background, then switch to the original.
-        play_original: bool,
     },
-    /// Original was chosen but no DASH preview could be started: download and
-    /// play the original directly.
+    /// Original was chosen: download and play the original directly (streaming
+    /// progressively when the container/backend supports it).
     OriginalOnly {
         manifest: Option<String>,
         variants: Vec<DashVideoVariant>,
@@ -4332,7 +4336,11 @@ impl LocalViewApp {
             v.wall_snapshot = Some(snapshot.clone());
             v.video_duration_ms = duration_ms;
             v.auto_height = auto_target;
-            v.video_error = Some("Preparing stream...".to_string());
+            v.video_error = Some(if prefer_original {
+                "Downloading original...".to_string()
+            } else {
+                "Preparing stream...".to_string()
+            });
             self.viewer = Some(v);
 
             // DASH streaming via the mobile API (quality chosen by the saved
@@ -4363,6 +4371,15 @@ impl LocalViewApp {
                                 Ok(manifest) => {
                                     let variants =
                                         dash_video_variants(&manifest).unwrap_or_default();
+                                    if prefer_original {
+                                        // Respect the explicit Original preference:
+                                        // stream/download the original directly
+                                        // instead of starting a 1080p preview.
+                                        return Ok(CloudVideoStart::OriginalOnly {
+                                            manifest: Some(manifest),
+                                            variants,
+                                        });
+                                    }
                                     let run_target = explicit_target.unwrap_or_else(|| {
                                         Self::pick_auto_height(&variants, auto_target)
                                     });
@@ -4380,7 +4397,6 @@ impl LocalViewApp {
                                                     url,
                                                     manifest,
                                                     variants,
-                                                    play_original: prefer_original,
                                                 });
                                             }
                                             Err(e) => {
@@ -4392,14 +4408,6 @@ impl LocalViewApp {
                                                 }
                                             }
                                         }
-                                    }
-                                    if prefer_original {
-                                        // No preview stream could be started:
-                                        // download and play the original directly.
-                                        return Ok(CloudVideoStart::OriginalOnly {
-                                            manifest: Some(manifest),
-                                            variants,
-                                        });
                                     }
                                     // The stream exists but could not be started:
                                     // report it instead of silently downloading a
@@ -4485,7 +4493,6 @@ impl LocalViewApp {
                             url,
                             manifest,
                             variants,
-                            play_original,
                         }) => {
                             let actual = proxy.video_quality().1;
                             match VideoSession::spawn_url(
@@ -4518,9 +4525,6 @@ impl LocalViewApp {
                                         "Playing stream".to_string()
                                     };
                                     app.set_viewer_toast(actual_label, cx);
-                                    if play_original {
-                                        app.play_original_quality(cx);
-                                    }
                                 }
                                 Err(err) => {
                                     if let Some(ref mut v) = app.viewer {
@@ -6126,6 +6130,8 @@ impl LocalViewApp {
                         let mut switch_local: Option<u64> = None;
                         let mut fully_buffered_now = false;
                         let mut keep_going = false;
+                        let ffmpeg_ok = app.ffmpeg_path.is_some()
+                            && app.settings.video_gpu_acceleration;
 
                         {
                             let Some(v) = app.viewer.as_mut() else {
@@ -6180,14 +6186,20 @@ impl LocalViewApp {
                                         if c != OriginalContainer::Pending {
                                             v.original_container = Some(c.clone());
                                             v.original_header_end = end;
-                                            if !c.can_stream_progressively()
-                                                && !v.original_nonstream_noted
-                                            {
+                                            let progressive = c.can_stream_progressively()
+                                                || (ffmpeg_ok && c.can_stream_with_ffmpeg());
+                                            if !progressive && !v.original_nonstream_noted {
                                                 v.original_nonstream_noted = true;
                                                 let name = c.label();
-                                                toast = Some(format!(
-                                                    "Original is {name} - keeping the current stream while it downloads in the background"
-                                                ));
+                                                toast = Some(if v.video.is_some() {
+                                                    format!(
+                                                        "Original is {name} - keeping the current stream while it downloads in the background"
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "Original is {name} - downloading the original in the background"
+                                                    )
+                                                });
                                             }
                                         }
                                         (c, end)
@@ -6195,20 +6207,31 @@ impl LocalViewApp {
                                 };
                                 if !v.quality_original {
                                     let pos = v.video_pos_ms;
-                                    if container.can_stream_progressively() {
+                                    let webm_progressive =
+                                        ffmpeg_ok && container.can_stream_with_ffmpeg();
+                                    if container.can_stream_progressively() || webm_progressive {
                                         let dur = v.video_duration_ms;
                                         let need_pos = if dur > 0 && total > 0 {
                                             ((pos as f64 / dur as f64) * total as f64) as u64
                                         } else {
                                             0
                                         };
-                                        let header_end =
-                                            header_end.max(64 * 1024).min(total.max(1));
+                                        let header_min = if webm_progressive {
+                                            1024 * 1024
+                                        } else {
+                                            header_end.max(64 * 1024)
+                                        };
+                                        let lead = if webm_progressive {
+                                            1024 * 1024
+                                        } else {
+                                            2 * 1024 * 1024
+                                        };
+                                        let header_min = header_min.min(total.max(1));
                                         let ready = snap.done
                                             || (total > 0
-                                                && snap.downloaded >= header_end
+                                                && snap.downloaded >= header_min
                                                 && snap.downloaded
-                                                    >= need_pos.saturating_add(2 * 1024 * 1024));
+                                                    >= need_pos.saturating_add(lead));
                                         if ready {
                                             switch_growing = Some(pos);
                                         }
@@ -6255,7 +6278,7 @@ impl LocalViewApp {
                                     let rx = session.rx.clone();
                                     if let Some(v) = app.viewer.as_mut() {
                                         v.video = Some(session);
-                                        v.video_error = None;
+                                        v.video_error = Some("Starting original stream...".into());
                                         v.video_playing = true;
                                         v.quality_original = true;
                                         v.quality_actual = None;
@@ -13278,7 +13301,7 @@ impl LocalViewApp {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(paint(0xffffff))
                     .cursor_pointer()
-                    .child(format!("Quality  {label}"))
+                    .child(format!("{label}  ▾"))
                     .on_click(cx.listener(|app, _, _, cx| {
                         if let Some(v) = app.viewer.as_mut() {
                             v.quality_menu_open = !v.quality_menu_open;
@@ -13398,32 +13421,47 @@ impl LocalViewApp {
             if show_original_row {
                 let (ow, oh, _osize) = cloud_extra.unwrap_or((0, 0, 0));
                 let original_active = quality_original || original_downloading;
-                let orig_label = if ow > 0 && oh > 0 {
-                    format!("Original  ({ow} x {oh})")
+                let orig_label = if let Some(tag) = resolution_tag(ow, oh) {
+                    format!("Original · {tag}")
                 } else {
                     "Original".to_string()
                 };
                 let original_sub = if quality_original {
                     match download_progress {
                         Some((d, t)) if t > 0 && d < t => {
-                            format!("Buffered {}%", dl_pct.unwrap_or(0))
+                            format!(
+                                "{} × {} · buffered {}% · {} / {}",
+                                ow,
+                                oh,
+                                dl_pct.unwrap_or(0),
+                                format_bytes(d),
+                                format_bytes(t)
+                            )
                         }
-                        _ => "Playing original".to_string(),
+                        _ => format!("{} × {} · playing original", ow, oh),
                     }
                 } else if original_downloading {
                     match download_progress {
                         Some((d, t)) if t > 0 => format!(
-                            "Downloading {}%  ({} / {})",
+                            "{} × {} · {}% · {} / {}",
+                            ow,
+                            oh,
                             dl_pct.unwrap_or(0),
                             format_bytes(d),
                             format_bytes(t)
                         ),
-                        _ => "Downloading original...".to_string(),
+                        _ => format!("{ow} × {oh} · preparing download…"),
                     }
                 } else if download_done {
-                    "Original downloaded".to_string()
+                    format!("{ow} × {oh} · original downloaded")
                 } else {
-                    "Full resolution".to_string()
+                    format!("{ow} × {oh} · full resolution")
+                };
+                let orig_progress: Option<f32> = if original_downloading {
+                    download_progress
+                        .and_then(|(d, t)| (t > 0).then_some((d as f32 / t as f32).clamp(0.0, 1.0)))
+                } else {
+                    None
                 };
                 rows = rows.child(div().h(px(1.0)).my_1().bg(paint(pal().border)));
                 rows = rows.child(
@@ -13475,7 +13513,23 @@ impl LocalViewApp {
                                         .text_xs()
                                         .text_color(paint(pal().muted))
                                         .child(original_sub),
-                                ),
+                                )
+                                .when_some(orig_progress, |el, frac| {
+                                    el.child(
+                                        div()
+                                            .h(px(3.0))
+                                            .w_full()
+                                            .rounded_full()
+                                            .bg(paint(pal().surface_3))
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .w(relative(frac))
+                                                    .rounded_full()
+                                                    .bg(paint(pal().accent)),
+                                            ),
+                                    )
+                                }),
                         )
                         .on_click(cx.listener(|app, _, _, cx| app.play_original_quality(cx))),
                 );
@@ -13483,7 +13537,10 @@ impl LocalViewApp {
             let now_label = if quality_original {
                 "Playing original".to_string()
             } else if original_downloading {
-                "Buffering original".to_string()
+                match dl_pct {
+                    Some(p) => format!("Original {p}%"),
+                    None => "Preparing original".to_string(),
+                }
             } else if let Some(h) = actual_height {
                 format!("Playing {h}p")
             } else {
@@ -13494,15 +13551,15 @@ impl LocalViewApp {
                     .id("quality-menu")
                     .occlude()
                     .absolute()
-                    .right(px(20.0))
-                    .bottom(px(96.0))
-                    .w(px(260.0))
-                    .p_1p5()
-                    .rounded_lg()
+                    .right(px(24.0))
+                    .bottom(px(92.0))
+                    .w(px(288.0))
+                    .p_2()
+                    .rounded_xl()
                     .shadow_lg()
-                    .bg(paint(pal().surface_2))
+                    .bg(rgba(0x141418f5))
                     .border_1()
-                    .border_color(paint(pal().border))
+                    .border_color(rgba(0xffffff1f))
                     .flex()
                     .flex_col()
                     .gap_0p5()
@@ -13517,15 +13574,10 @@ impl LocalViewApp {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(paint(pal().muted))
-                                    .child("QUALITY"),
+                                    .text_color(paint(0xb8b8c4))
+                                    .child("Quality"),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(paint(pal().muted))
-                                    .child(now_label),
-                            ),
+                            .child(div().text_xs().text_color(paint(0x9a9aa8)).child(now_label)),
                     )
                     .child(rows)
                     .into_any_element(),
@@ -13543,9 +13595,9 @@ impl LocalViewApp {
                 div()
                     .id("seek-bar-track")
                     .w_full()
-                    .h(px(6.0))
+                    .h(px(4.0))
                     .rounded_full()
-                    .bg(paint(pal().surface_3))
+                    .bg(rgba(0xffffff33))
                     .relative()
                     .cursor_pointer()
                     // Buffered (downloaded) tail of the original, drawn under the
@@ -13627,34 +13679,7 @@ impl LocalViewApp {
                             }),
                         )
                     })
-                    .child(body)
-                    .when(is_video && has_video_session && !playing, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .w(px(72.0))
-                                        .h(px(72.0))
-                                        .rounded_full()
-                                        .bg(rgba(pal().badge_bg))
-                                        .border_1()
-                                        .border_color(rgba(0xffffff33))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_xl()
-                                        .text_color(paint(0xffffff))
-                                        .child("Play"),
-                                ),
-                        )
-                    }),
+                    .child(body),
             )
             .when_some(info_card, |el, card| el.child(card));
 
@@ -13668,12 +13693,17 @@ impl LocalViewApp {
             .top_0()
             .left_0()
             .right_0()
-            .h(px(56.0))
-            .px_4()
+            .h(px(76.0))
+            .px_5()
+            .pt_2()
             .flex()
             .items_center()
             .gap_3()
-            .bg(rgba(0x0000008c))
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(rgba(0x000000cc), 0.0),
+                linear_color_stop(rgba(0x00000000), 1.0),
+            ))
             .child(
                 div()
                     .id("viewer-close")
@@ -13827,9 +13857,13 @@ impl LocalViewApp {
             .left_0()
             .right_0()
             .px_4()
-            .pt_3()
-            .pb_3()
-            .bg(rgba(0x000000a6))
+            .pt_10()
+            .pb_4()
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(rgba(0x00000000), 0.0),
+                linear_color_stop(rgba(0x000000e6), 1.0),
+            ))
             .flex()
             .flex_col()
             .gap_2()
@@ -13857,9 +13891,9 @@ impl LocalViewApp {
                         el.child(
                             div()
                                 .id("video-toggle-play")
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
+                                .px_4()
+                                .py_1p5()
+                                .rounded_full()
                                 .bg(paint(pal().accent))
                                 .hover(|s| s.bg(paint(pal().accent_hover)))
                                 .text_sm()
@@ -13940,52 +13974,17 @@ impl LocalViewApp {
                                     .id("video-vol-toggle")
                                     .px_2p5()
                                     .py_1()
-                                    .rounded_md()
+                                    .rounded_full()
                                     .hover(|s| s.bg(rgba(0xffffff1a)))
                                     .text_xs()
                                     .text_color(paint(0xffffff))
                                     .cursor_pointer()
-                                    .child(if video_volume > 0.0 { "Mute" } else { "Unmute" })
+                                    .child(if video_volume > 0.0 {
+                                        format!("Vol {}%", (video_volume * 100.0).round())
+                                    } else {
+                                        "Muted".to_string()
+                                    })
                                     .on_click(cx.listener(|app, _, _, cx| app.toggle_mute(cx))),
-                            )
-                            .child(
-                                div()
-                                    .id("video-vol-down")
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .hover(|s| s.bg(rgba(0xffffff1a)))
-                                    .text_xs()
-                                    .text_color(paint(0xa3a3ad))
-                                    .cursor_pointer()
-                                    .child("-")
-                                    .on_click(
-                                        cx.listener(|app, _, _, cx| app.adjust_volume(-0.05, cx)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w(px(38.0))
-                                    .flex()
-                                    .justify_center()
-                                    .text_xs()
-                                    .text_color(paint(0xa3a3ad))
-                                    .child(format!("{}%", (video_volume * 100.0).round())),
-                            )
-                            .child(
-                                div()
-                                    .id("video-vol-up")
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .hover(|s| s.bg(rgba(0xffffff1a)))
-                                    .text_xs()
-                                    .text_color(paint(0xa3a3ad))
-                                    .cursor_pointer()
-                                    .child("+")
-                                    .on_click(
-                                        cx.listener(|app, _, _, cx| app.adjust_volume(0.05, cx)),
-                                    ),
                             )
                         })
                         .child(
@@ -14633,13 +14632,14 @@ mod tests {
             OriginalContainer::Mp4Slowstart
         );
 
-        // Matroska EBML magic.
+        // Matroska/WebM EBML magic.
         let p = dir.join("x.mkv");
         std::fs::write(&p, [0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]).unwrap();
         assert_eq!(
             inspect_original_container(&p).0,
-            OriginalContainer::Other("MKV".into())
+            OriginalContainer::Other("WebM/MKV".into())
         );
+        assert!(inspect_original_container(&p).0.can_stream_with_ffmpeg());
 
         // MPEG-TS sync bytes at offsets 0 and 188.
         let mut ts = vec![0u8; 189];

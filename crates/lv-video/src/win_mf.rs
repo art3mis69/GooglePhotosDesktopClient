@@ -690,18 +690,17 @@ fn convert_nv12_flat_to_bgra(
     Ok(())
 }
 
-struct AudioNativeInfo {
-    reader: IMFSourceReader,
-    audio: Option<(u32, u16)>,
+struct NativeProbe {
     duration_ms: u64,
-    native_w: u32,
-    native_h: u32,
-    frame_interval: Duration,
     yuv_color: YuvColor,
     wide_or_hdr: bool,
 }
 
-fn open_audio_native_info(path: &str) -> Result<AudioNativeInfo> {
+/// Lightweight Media Foundation metadata probe used to route HDR/wide-gamut
+/// media to the tone-mapped Media Foundation path and to get duration/colour
+/// defaults. Failure is non-fatal for the FFmpeg backend (e.g. a growing HTTP
+/// stream that Media Foundation cannot open until complete).
+fn probe_native_info(path: &str) -> Result<NativeProbe> {
     let attrs = unsafe {
         let mut a = None;
         MFCreateAttributes(&mut a, 1).context("MFCreateAttributes failed")?;
@@ -709,27 +708,17 @@ fn open_audio_native_info(path: &str) -> Result<AudioNativeInfo> {
     };
     let reader: IMFSourceReader =
         unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path), &attrs) }
-            .context("Media Foundation could not open video for audio metadata")?;
+            .context("Media Foundation could not open media for metadata")?;
     let native_type = unsafe {
         reader
             .GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
             .ok()
     };
-    let (native_w, native_h) = native_type
+    let (_, native_h) = native_type
         .as_ref()
         .and_then(|t| unsafe { t.GetUINT64(&MF_MT_FRAME_SIZE).ok() })
         .map(unpack_u64_pair)
         .unwrap_or((0, 0));
-    let (fps_num, fps_den) = native_type
-        .as_ref()
-        .and_then(|t| unsafe { t.GetUINT64(&MF_MT_FRAME_RATE).ok() })
-        .map(unpack_u64_pair)
-        .unwrap_or((30, 1));
-    let frame_interval = if fps_num > 0 && fps_den > 0 {
-        Duration::from_secs_f64((fps_den as f64 / fps_num as f64).clamp(1.0 / 120.0, 1.0))
-    } else {
-        Duration::from_millis(33)
-    };
     let attr = |guid: &GUID| -> Option<u32> {
         native_type
             .as_ref()
@@ -774,77 +763,118 @@ fn open_audio_native_info(path: &str) -> Result<AudioNativeInfo> {
         || matches!(bs.transfer, Some(16) | Some(18))
         || matches!(bs.matrix, Some(9) | Some(10))
         || matches!(yuv_color.matrix, YuvMatrix::Bt2020);
-    let audio = (|| -> Result<(u32, u16)> {
-        unsafe {
-            let at = MFCreateMediaType().context("MFCreateMediaType (audio) failed")?;
-            at.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-            at.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
-            reader.SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, None, &at)?;
-            let cur = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32)?;
-            let rate = cur
-                .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
-                .unwrap_or(44100);
-            let ch = cur.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2) as u16;
-            Ok((rate, ch))
-        }
-    })()
-    .ok();
     let duration_ms = get_duration_ms(&reader);
-    Ok(AudioNativeInfo {
-        reader,
-        audio,
+    Ok(NativeProbe {
         duration_ms,
-        native_w,
-        native_h,
-        frame_interval,
         yuv_color,
         wide_or_hdr,
     })
 }
 
-enum FfmpegMsg {
-    Frame { pos_ms: u64, data: Vec<u8> },
-    Eof,
+fn parse_duration_ms(line: &str) -> Option<u64> {
+    if !line.contains("Duration:") {
+        return None;
+    }
+    let idx = line.find("Duration:")?;
+    let rest = line[idx + "Duration:".len()..].trim_start();
+    let token = rest.split(|c: char| c == ',' || c.is_whitespace()).next()?;
+    let mut parts = token.split(':');
+    let h: f64 = parts.next()?.parse().ok()?;
+    let m: f64 = parts.next()?.parse().ok()?;
+    let s: f64 = parts.next()?.parse().ok()?;
+    let total = (h * 3600.0 + m * 60.0 + s).max(0.0);
+    Some((total * 1000.0).round() as u64)
 }
 
-enum FfmpegPoll {
-    Frame { pos_ms: u64, data: Vec<u8> },
-    Eof,
-    Empty,
+fn parse_stream_color(line: &str, base: YuvColor) -> Option<YuvColor> {
+    if !line.contains("Video:") {
+        return None;
+    }
+    let mut c = base;
+    if line.contains("(pc") || line.contains(", pc") {
+        c.full_range = true;
+    } else if line.contains("(tv") || line.contains(", tv") {
+        c.full_range = false;
+    }
+    if line.contains("bt2020") {
+        c.matrix = YuvMatrix::Bt2020;
+    } else if line.contains("bt601") || line.contains("bt470bg") || line.contains("smpte170m") {
+        c.matrix = YuvMatrix::Bt601;
+    } else if line.contains("bt709") {
+        c.matrix = YuvMatrix::Bt709;
+    }
+    Some(c)
 }
 
-fn parse_showinfo_pts_ms(line: &str) -> Option<u64> {
+fn parse_showinfo_line(line: &str) -> Option<(u64, u32, u32)> {
     if !line.contains("Parsed_showinfo") {
         return None;
     }
-    let idx = line.find("pts_time:")?;
-    let rest = &line[idx + "pts_time:".len()..];
+    let pidx = line.find("pts_time:")?;
+    let rest = &line[pidx + "pts_time:".len()..];
     let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
     let secs: f64 = rest[..end].parse().ok()?;
     if !secs.is_finite() || secs < 0.0 {
         return None;
     }
-    Some((secs * 1000.0).round() as u64)
+    let sidx = line.find(" s:")? + 3;
+    let srest = &line[sidx..];
+    let send = srest
+        .find(|c: char| c.is_whitespace())
+        .unwrap_or(srest.len());
+    let (w, h) = srest[..send].split_once('x')?;
+    let width: u32 = w.parse().ok()?;
+    let height: u32 = h.parse().ok()?;
+    if width < 2 || height < 2 {
+        return None;
+    }
+    Some(((secs * 1000.0).round() as u64, width, height))
+}
+
+#[derive(Clone, Copy)]
+struct FrameInfo {
+    pts_ms: u64,
+    width: u32,
+    height: u32,
+    color: YuvColor,
+    duration_ms: u64,
+}
+
+enum FfmpegMsg {
+    Frame { info: FrameInfo, data: Vec<u8> },
+    Eof,
+}
+
+enum FfmpegPoll {
+    Frame { info: FrameInfo, data: Vec<u8> },
+    Eof,
+    Empty,
 }
 
 struct FfmpegVideo {
     ffmpeg_path: PathBuf,
     input: String,
-    out_w: u32,
-    out_h: u32,
-    frame_bytes: usize,
+    max_w: u32,
+    max_h: u32,
+    fallback_color: YuvColor,
     child: Option<Child>,
     rx: Option<mpsc::Receiver<FfmpegMsg>>,
 }
 
 impl FfmpegVideo {
-    fn new(ffmpeg_path: &Path, input: &str, out_w: u32, out_h: u32) -> Self {
+    fn new(
+        ffmpeg_path: &Path,
+        input: &str,
+        max_w: u32,
+        max_h: u32,
+        fallback_color: YuvColor,
+    ) -> Self {
         Self {
             ffmpeg_path: ffmpeg_path.to_path_buf(),
             input: input.to_string(),
-            out_w,
-            out_h,
-            frame_bytes: out_w as usize * out_h as usize * 3 / 2,
+            max_w,
+            max_h,
+            fallback_color,
             child: None,
             rx: None,
         }
@@ -875,6 +905,10 @@ impl FfmpegVideo {
             cmd.arg("-ss")
                 .arg(format!("{:.3}", start_ms as f64 / 1000.0));
         }
+        let vf = format!(
+            "scale_cuda=w=min(iw\\,{}):h=min(ih\\,{}):force_original_aspect_ratio=decrease:force_divisible_by=2:interp_algo=lanczos:format=nv12,hwdownload,format=nv12,showinfo",
+            self.max_w, self.max_h
+        );
         cmd.arg("-i")
             .arg(&self.input)
             .arg("-map")
@@ -885,10 +919,7 @@ impl FfmpegVideo {
             .arg("-fps_mode")
             .arg("passthrough")
             .arg("-vf")
-            .arg(format!(
-                "scale_cuda={}:{}:format=nv12,hwdownload,format=nv12,showinfo",
-                self.out_w, self.out_h
-            ))
+            .arg(vf)
             .arg("-f")
             .arg("rawvideo")
             .arg("-pix_fmt")
@@ -905,31 +936,46 @@ impl FfmpegVideo {
         let mut child = cmd.spawn().context("failed to launch ffmpeg")?;
         let stdout = child.stdout.take().context("ffmpeg stdout unavailable")?;
         let stderr = child.stderr.take().context("ffmpeg stderr unavailable")?;
-        let (pts_tx, pts_rx) = mpsc::channel::<u64>();
+        let (info_tx, info_rx) = mpsc::channel::<FrameInfo>();
+        let fallback_color = self.fallback_color;
         thread::spawn(move || {
             let reader = io::BufReader::new(stderr);
+            let mut color = fallback_color;
+            let mut duration_ms = 0u64;
             for line in reader.lines() {
                 let Ok(line) = line else { break };
-                if let Some(pts) = parse_showinfo_pts_ms(&line)
-                    && pts_tx.send(pts).is_err()
+                if line.contains("Duration:")
+                    && let Some(d) = parse_duration_ms(&line)
                 {
-                    break;
+                    duration_ms = d;
+                }
+                if let Some(c) = parse_stream_color(&line, color) {
+                    color = c;
+                }
+                if let Some((pts_ms, width, height)) = parse_showinfo_line(&line) {
+                    let info = FrameInfo {
+                        pts_ms,
+                        width,
+                        height,
+                        color,
+                        duration_ms,
+                    };
+                    if info_tx.send(info).is_err() {
+                        break;
+                    }
                 }
             }
         });
         let (frame_tx, frame_rx) = mpsc::sync_channel::<FfmpegMsg>(3);
-        let frame_bytes = self.frame_bytes;
         thread::spawn(move || {
             let mut out = io::BufReader::new(stdout);
-            loop {
-                let mut data = vec![0u8; frame_bytes];
+            while let Ok(info) = info_rx.recv() {
+                let fb = info.width as usize * info.height as usize * 3 / 2;
+                let mut data = vec![0u8; fb];
                 if out.read_exact(&mut data).is_err() {
                     break;
                 }
-                let Ok(pos_ms) = pts_rx.recv_timeout(Duration::from_secs(5)) else {
-                    break;
-                };
-                if frame_tx.send(FfmpegMsg::Frame { pos_ms, data }).is_err() {
+                if frame_tx.send(FfmpegMsg::Frame { info, data }).is_err() {
                     break;
                 }
             }
@@ -943,12 +989,12 @@ impl FfmpegVideo {
     fn recv_timeout(
         &self,
         timeout: Duration,
-    ) -> std::result::Result<Option<(u64, Vec<u8>)>, mpsc::RecvTimeoutError> {
+    ) -> std::result::Result<Option<(FrameInfo, Vec<u8>)>, mpsc::RecvTimeoutError> {
         let Some(rx) = self.rx.as_ref() else {
             return Ok(None);
         };
         match rx.recv_timeout(timeout) {
-            Ok(FfmpegMsg::Frame { pos_ms, data }) => Ok(Some((pos_ms, data))),
+            Ok(FfmpegMsg::Frame { info, data }) => Ok(Some((info, data))),
             Ok(FfmpegMsg::Eof) => Ok(None),
             Err(e) => Err(e),
         }
@@ -959,7 +1005,7 @@ impl FfmpegVideo {
             return FfmpegPoll::Eof;
         };
         match rx.try_recv() {
-            Ok(FfmpegMsg::Frame { pos_ms, data }) => FfmpegPoll::Frame { pos_ms, data },
+            Ok(FfmpegMsg::Frame { info, data }) => FfmpegPoll::Frame { info, data },
             Ok(FfmpegMsg::Eof) => FfmpegPoll::Eof,
             Err(mpsc::TryRecvError::Empty) => FfmpegPoll::Empty,
             Err(mpsc::TryRecvError::Disconnected) => FfmpegPoll::Eof,
@@ -973,10 +1019,152 @@ impl Drop for FfmpegVideo {
     }
 }
 
-/// Try to play the media through FFmpeg's CUDA/NVDEC decoder and GPU scaler.
-/// Returns `Ok(false)` when the media should use the built-in Media Foundation
-/// path instead (wide-gamut/HDR content, unsupported input, or no native video
-/// size). Errors before the first frame also signal fallback to the caller.
+enum AudioPoll {
+    Samples(Vec<f32>),
+    Eof,
+    Empty,
+}
+
+struct FfmpegAudio {
+    ffmpeg_path: PathBuf,
+    input: String,
+    child: Option<Child>,
+    rx: Option<mpsc::Receiver<Vec<f32>>>,
+}
+
+impl FfmpegAudio {
+    fn new(ffmpeg_path: &Path, input: &str) -> Self {
+        Self {
+            ffmpeg_path: ffmpeg_path.to_path_buf(),
+            input: input.to_string(),
+            child: None,
+            rx: None,
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.rx = None;
+    }
+
+    fn start(&mut self, start_ms: u64) -> Result<()> {
+        self.stop();
+        let mut cmd = Command::new(&self.ffmpeg_path);
+        cmd.arg("-hide_banner")
+            .arg("-nostats")
+            .arg("-loglevel")
+            .arg("error")
+            .arg("-nostdin");
+        if start_ms > 0 {
+            cmd.arg("-ss")
+                .arg(format!("{:.3}", start_ms as f64 / 1000.0));
+        }
+        cmd.arg("-i")
+            .arg(&self.input)
+            .arg("-vn")
+            .arg("-sn")
+            .arg("-dn")
+            .arg("-f")
+            .arg("f32le")
+            .arg("-ac")
+            .arg("2")
+            .arg("-ar")
+            .arg("48000")
+            .arg("pipe:1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd.spawn().context("failed to launch ffmpeg audio")?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .context("ffmpeg audio stdout unavailable")?;
+        let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(4);
+        thread::spawn(move || {
+            let mut buf = [0u8; 32768];
+            while let Ok(n) = stdout.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let usable = n - (n % 4);
+                let samples: Vec<f32> = buf[..usable]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes(*c))
+                    .collect();
+                if !samples.is_empty() && tx.send(samples).is_err() {
+                    break;
+                }
+            }
+        });
+        self.child = Some(child);
+        self.rx = Some(rx);
+        Ok(())
+    }
+
+    fn try_recv(&self) -> AudioPoll {
+        let Some(rx) = self.rx.as_ref() else {
+            return AudioPoll::Eof;
+        };
+        match rx.try_recv() {
+            Ok(samples) => AudioPoll::Samples(samples),
+            Err(mpsc::TryRecvError::Empty) => AudioPoll::Empty,
+            Err(mpsc::TryRecvError::Disconnected) => AudioPoll::Eof,
+        }
+    }
+}
+
+impl Drop for FfmpegAudio {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn pump_ffmpeg_audio(
+    audio: &FfmpegAudio,
+    wasapi: &mut WasapiOutput,
+    lead_ms: u64,
+    written_frames: &mut u64,
+    eof: &mut bool,
+) -> Result<()> {
+    let rate = wasapi.sample_rate().max(1) as u64;
+    let channels = wasapi.channels().max(1) as usize;
+    let lead_frames = (rate * lead_ms / 1000) as u32;
+    for _ in 0..32 {
+        if *eof || wasapi.buffered_frames() >= lead_frames {
+            break;
+        }
+        match audio.try_recv() {
+            AudioPoll::Samples(samples) => {
+                let frames = samples.len() / channels;
+                if frames > 0 {
+                    let _ = wasapi.write(&samples)?;
+                    *written_frames += frames as u64;
+                }
+            }
+            AudioPoll::Eof => {
+                *eof = true;
+                break;
+            }
+            AudioPoll::Empty => break,
+        }
+    }
+    Ok(())
+}
+
+/// Try to play the media through FFmpeg's CUDA/NVDEC decoder, GPU scaler and
+/// FFmpeg audio pipeline. Returns `Ok(false)` when the media should use the
+/// built-in Media Foundation path instead (wide-gamut/HDR content). Errors
+/// before the first frame also signal fallback to the caller.
 fn run_ffmpeg_player(
     path: &str,
     ffmpeg_path: &str,
@@ -985,52 +1173,71 @@ fn run_ffmpeg_player(
     start_ms: u64,
     emit: fn(&VideoEvent),
 ) -> Result<bool> {
-    let info = open_audio_native_info(path)?;
-    if info.wide_or_hdr || info.native_w == 0 || info.native_h == 0 {
+    let probe = if path.starts_with("http://") || path.starts_with("https://") {
+        // HTTP streams (stream proxy / growing-file server) may be incomplete
+        // while downloading; Media Foundation's metadata open can block on
+        // them, and local files already cover the HDR tone-mapping path.
+        None
+    } else {
+        probe_native_info(path).ok()
+    };
+    if probe.as_ref().is_some_and(|p| p.wide_or_hdr) {
         return Ok(false);
     }
-    let (mut out_w, mut out_h) = fit_within(info.native_w, info.native_h, max_w, max_h);
-    out_w = (out_w.max(2)) & !1;
-    out_h = (out_h.max(2)) & !1;
-    if out_w < 2 || out_h < 2 || out_w > MAX_FRAME_WIDTH || out_h > MAX_FRAME_HEIGHT {
-        return Ok(false);
-    }
-    let frame_bytes = out_w as usize * out_h as usize * 3 / 2;
-    let mut video = FfmpegVideo::new(Path::new(ffmpeg_path), path, out_w, out_h);
+    let fallback_color = probe.as_ref().map(|p| p.yuv_color).unwrap_or_default();
+    let probe_duration = probe.as_ref().map(|p| p.duration_ms).unwrap_or(0);
+    let mut video = FfmpegVideo::new(Path::new(ffmpeg_path), path, max_w, max_h, fallback_color);
+    let mut audio = FfmpegAudio::new(Path::new(ffmpeg_path), path);
     video.start(start_ms)?;
-    let first = match video.recv_timeout(Duration::from_secs(10)) {
+    let _ = audio.start(start_ms);
+    let (first_info, first_data) = match video.recv_timeout(Duration::from_secs(10)) {
         Ok(Some(frame)) => frame,
         Ok(None) => return Err(anyhow::anyhow!("ffmpeg produced no video frames")),
         Err(_) => return Err(anyhow::anyhow!("ffmpeg startup timed out")),
     };
+    let out_w = first_info.width;
+    let out_h = first_info.height;
+    if out_w < 2
+        || out_h < 2
+        || !out_w.is_multiple_of(2)
+        || !out_h.is_multiple_of(2)
+        || out_w > MAX_FRAME_WIDTH
+        || out_h > MAX_FRAME_HEIGHT
+    {
+        return Err(anyhow::anyhow!(
+            "unsupported ffmpeg output dimensions: {out_w}x{out_h}"
+        ));
+    }
+    let frame_bytes = out_w as usize * out_h as usize * 3 / 2;
+    if first_data.len() < frame_bytes {
+        return Err(anyhow::anyhow!("short first ffmpeg frame"));
+    }
+    let duration_ms = if first_info.duration_ms > 0 {
+        first_info.duration_ms
+    } else {
+        probe_duration
+    };
     let mf_debug = std::env::var_os("LV_MF_DEBUG").is_some();
     if mf_debug {
         eprintln!(
-            "[ffmpeg] {}x{} -> {}x{} frame_bytes={frame_bytes} audio={:?}",
-            info.native_w, info.native_h, out_w, out_h, info.audio
+            "[ffmpeg] output {}x{} duration={}ms color={:?}",
+            out_w, out_h, duration_ms, first_info.color
         );
     }
-    if start_ms > 0 {
-        seek_reader(&info.reader, start_ms);
-    }
-    let mut wasapi: Option<WasapiOutput> = None;
-    let mut audio_channels = 2u16;
-    if let Some((rate, channels)) = info.audio {
-        audio_channels = channels;
-        match WasapiOutput::open(rate, channels) {
-            Ok(w) => wasapi = Some(w),
-            Err(e) => {
-                eprintln!("WASAPI init failed (continuing without audio): {e}");
-            }
+    let mut wasapi: Option<WasapiOutput> = match WasapiOutput::open(48000, 2) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            eprintln!("WASAPI init failed (continuing without audio): {e}");
+            None
         }
-    }
+    };
     let pid = std::process::id();
     let shm_name = format!("Local\\lv_video_shm_{pid}");
     let mut shm = ShmFrameWriter::create(&shm_name)?;
     emit(&VideoEvent::Ready {
         width: out_w,
         height: out_h,
-        duration_ms: info.duration_ms,
+        duration_ms,
         shm_name,
     });
 
@@ -1048,19 +1255,19 @@ fn run_ffmpeg_player(
         let _ = cmd_tx.send(VideoCommand::Quit);
     });
 
-    let reader = &info.reader;
     let mut playing = true;
     let mut seq = 0u64;
     let mut last_pos_ms = start_ms;
     let mut play_clock = Instant::now() - Duration::from_millis(start_ms);
-    let mut next_tick = play_clock + Duration::from_millis(first.0);
     let mut audio_started = false;
-    let mut audio_write_pos_ms: Option<u64> = None;
     let mut audio_eof = false;
+    let mut audio_written_frames = 0u64;
+    let mut audio_base_ms = start_ms;
+    let mut clock_anchored = false;
     let mut frame_buf = vec![0u8; out_w as usize * out_h as usize * 4];
     let dump_path = std::env::var_os("LV_MF_DUMP_FRAME").map(std::path::PathBuf::from);
     let mut dumped_frame = false;
-    let mut pending: Option<(u64, Vec<u8>)> = Some(first);
+    let mut pending: Option<(FrameInfo, Vec<u8>)> = Some((first_info, first_data));
 
     loop {
         let mut quit = false;
@@ -1071,7 +1278,6 @@ fn run_ffmpeg_player(
                         playing = true;
                         let now = Instant::now();
                         play_clock = now - Duration::from_millis(last_pos_ms);
-                        next_tick = now;
                         if let Some(ref mut w) = wasapi
                             && audio_started
                         {
@@ -1096,24 +1302,25 @@ fn run_ffmpeg_player(
                     }
                 }
                 VideoCommand::Seek { position_ms } => {
-                    seek_reader(reader, position_ms);
                     if let Err(e) = video.start(position_ms) {
                         emit(&VideoEvent::Error {
                             message: format!("could not seek video: {e}"),
                         });
                         return Ok(true);
                     }
+                    let _ = audio.start(position_ms);
                     pending = None;
                     last_pos_ms = position_ms;
-                    audio_write_pos_ms = None;
+                    audio_written_frames = 0;
+                    audio_base_ms = position_ms;
                     audio_eof = false;
+                    clock_anchored = false;
                     if let Some(ref mut w) = wasapi {
                         w.reset();
                         audio_started = false;
                     }
                     let now = Instant::now();
                     play_clock = now - Duration::from_millis(position_ms);
-                    next_tick = now;
                 }
                 VideoCommand::Volume { level } => {
                     if let Some(ref w) = wasapi {
@@ -1135,36 +1342,26 @@ fn run_ffmpeg_player(
 
         if audio_started && let Some(ref mut w) = wasapi {
             if !audio_eof {
-                let more = pump_audio(
-                    reader,
+                pump_ffmpeg_audio(
+                    &audio,
                     w,
-                    audio_channels,
                     AUDIO_LEAD_MS,
-                    &mut audio_write_pos_ms,
+                    &mut audio_written_frames,
+                    &mut audio_eof,
                 )?;
-                if !more {
-                    audio_eof = true;
-                }
             }
             let buffered = w.buffered_frames();
-            if (!audio_eof || buffered > 0)
-                && let Some(write_pos) = audio_write_pos_ms
-            {
-                let buffered_ms = buffered as u64 * 1000 / (w.sample_rate().max(1) as u64);
-                let played_ms = write_pos.saturating_sub(buffered_ms);
+            if !audio_eof || buffered > 0 {
+                let rate = w.sample_rate().max(1) as u64;
+                let played_frames = audio_written_frames.saturating_sub(buffered as u64);
+                let played_ms = audio_base_ms + played_frames * 1000 / rate;
                 play_clock = Instant::now() - Duration::from_millis(played_ms);
             }
         }
 
-        let now = Instant::now();
-        if now < next_tick {
-            thread::sleep((next_tick - now).min(Duration::from_millis(5)));
-            continue;
-        }
-
         if pending.is_none() {
             match video.try_recv() {
-                FfmpegPoll::Frame { pos_ms, data } => pending = Some((pos_ms, data)),
+                FfmpegPoll::Frame { info, data } => pending = Some((info, data)),
                 FfmpegPoll::Eof => {
                     if let Some(ref w) = wasapi {
                         let deadline = Instant::now() + Duration::from_millis(400);
@@ -1181,19 +1378,25 @@ fn run_ffmpeg_player(
                 }
             }
         }
-        let (pos, data) = pending.take().unwrap();
-        if audio_started {
-            let due = play_clock + Duration::from_millis(pos);
-            let now = Instant::now();
-            if now.saturating_duration_since(due) > Duration::from_millis(150) {
-                last_pos_ms = pos;
-                next_tick = now;
-                continue;
-            }
+
+        let (info, _) = pending.as_ref().unwrap();
+        let due = play_clock + Duration::from_millis(info.pts_ms);
+        let now = Instant::now();
+        if now < due {
+            thread::sleep((due - now).min(Duration::from_millis(5)));
+            continue;
         }
-        if let Err(e) =
-            convert_nv12_flat_to_bgra(&data, out_w, out_h, info.yuv_color, &mut frame_buf)
-        {
+        if audio_started && now.saturating_duration_since(due) > Duration::from_millis(150) {
+            last_pos_ms = info.pts_ms;
+            pending = None;
+            continue;
+        }
+        let (info, data) = pending.take().unwrap();
+        let pos = info.pts_ms;
+        if info.width != out_w || info.height != out_h {
+            continue;
+        }
+        if let Err(e) = convert_nv12_flat_to_bgra(&data, out_w, out_h, info.color, &mut frame_buf) {
             emit(&VideoEvent::Error {
                 message: format!("frame conversion failed: {e}"),
             });
@@ -1216,35 +1419,47 @@ fn run_ffmpeg_player(
             seq,
         });
 
-        if let Some(ref mut w) = wasapi {
-            if !audio_started {
-                audio_write_pos_ms = Some(pos);
-                let more = pump_audio(reader, w, audio_channels, 120, &mut audio_write_pos_ms)?;
-                audio_eof = !more;
-                w.start();
-                audio_started = true;
-                let now = Instant::now();
-                play_clock = now - Duration::from_millis(pos);
-                next_tick = now + info.frame_interval;
-            } else {
-                next_tick = play_clock + Duration::from_millis(pos) + info.frame_interval;
-                let now2 = Instant::now();
-                if next_tick + Duration::from_millis(500) < now2 {
-                    play_clock = now2 - Duration::from_millis(pos) - info.frame_interval;
-                    next_tick = now2;
+        if !audio_started && !clock_anchored {
+            if let Some(ref mut w) = wasapi {
+                pump_ffmpeg_audio(&audio, w, 120, &mut audio_written_frames, &mut audio_eof)?;
+                let deadline = Instant::now() + Duration::from_millis(600);
+                while audio_written_frames == 0 && !audio_eof && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                    pump_ffmpeg_audio(&audio, w, 120, &mut audio_written_frames, &mut audio_eof)?;
+                }
+                if audio_written_frames > 0 {
+                    w.start();
+                    audio_started = true;
+                    if mf_debug {
+                        eprintln!("[ffmpeg] audio started (written={audio_written_frames} frames)");
+                    }
+                    let now = Instant::now();
+                    play_clock = now - Duration::from_millis(audio_base_ms);
+                } else if audio_eof {
+                    wasapi = None;
                 }
             }
-        } else {
-            next_tick = play_clock + Duration::from_millis(pos) + info.frame_interval;
-            if next_tick < Instant::now() {
-                next_tick = Instant::now();
+            if !audio_started {
+                play_clock = Instant::now() - Duration::from_millis(pos);
             }
+            clock_anchored = true;
+        } else if audio_started
+            && !audio_eof
+            && let Some(ref mut w) = wasapi
+        {
+            pump_ffmpeg_audio(
+                &audio,
+                w,
+                AUDIO_LEAD_MS,
+                &mut audio_written_frames,
+                &mut audio_eof,
+            )?;
         }
     }
     video.stop();
+    audio.stop();
     Ok(true)
 }
-
 pub fn run_player(
     path: &str,
     max_w: u32,
@@ -2395,12 +2610,12 @@ mod tests {
         }
         assert!(convert_nv12_flat_to_bgra(&src, 3, 4, YuvColor::default(), &mut dst).is_err());
         assert_eq!(
-            parse_showinfo_pts_ms(
-                "[Parsed_showinfo_3 @ 0x1] n: 1 pts: 17 pts_time:0.017 duration: 16"
+            parse_showinfo_line(
+                "[Parsed_showinfo_3 @ 0x1] n: 1 pts: 17 pts_time:0.017 duration: 16 fmt:nv12 sar:1/1 s:640x360 i:P"
             ),
-            Some(17)
+            Some((17, 640, 360))
         );
-        assert_eq!(parse_showinfo_pts_ms("no info here"), None);
+        assert_eq!(parse_showinfo_line("no info here"), None);
     }
 
     #[test]
