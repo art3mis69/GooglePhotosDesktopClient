@@ -9,11 +9,7 @@ fn run_output(cmd: &mut Command) -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+    if text.is_empty() { None } else { Some(text) }
 }
 
 pub fn extract_thumbnail(path: &Path, max_dim: u32) -> Result<BitmapFrame> {
@@ -56,16 +52,15 @@ pub fn pick_folder() -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     {
         if has_tool("zenity") {
-            return run_output(
-                Command::new("zenity")
-                    .args(["--file-selection", "--directory", "--title=Choose folder"]),
-            )
+            return run_output(Command::new("zenity").args([
+                "--file-selection",
+                "--directory",
+                "--title=Choose folder",
+            ]))
             .map(PathBuf::from);
         }
-        return run_output(
-            Command::new("kdialog").args(["--getexistingdirectory", "."]),
-        )
-        .map(PathBuf::from);
+        return run_output(Command::new("kdialog").args(["--getexistingdirectory", "."]))
+            .map(PathBuf::from);
     }
 }
 
@@ -82,10 +77,9 @@ pub fn pick_executable() -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     {
         if has_tool("zenity") {
-            return run_output(Command::new("zenity").args([
-                "--file-selection",
-                "--title=Choose executable",
-            ]))
+            return run_output(
+                Command::new("zenity").args(["--file-selection", "--title=Choose executable"]),
+            )
             .map(PathBuf::from);
         }
         return run_output(Command::new("kdialog").args(["--getopenfilename", "."]))
@@ -113,12 +107,8 @@ pub fn pick_subtitle_file() -> Option<PathBuf> {
             ]))
             .map(PathBuf::from);
         }
-        return run_output(Command::new("kdialog").args([
-            "--getopenfilename",
-            ".",
-            "*.srt *.vtt",
-        ]))
-        .map(PathBuf::from);
+        return run_output(Command::new("kdialog").args(["--getopenfilename", ".", "*.srt *.vtt"]))
+            .map(PathBuf::from);
     }
 }
 
@@ -213,7 +203,13 @@ impl ShmFrameWriter {
     pub fn name(&self) -> &str {
         ""
     }
-    pub fn write_frame(&mut self, _width: u32, _height: u32, _seq: u64, _bgra: &[u8]) -> Result<()> {
+    pub fn write_frame(
+        &mut self,
+        _width: u32,
+        _height: u32,
+        _seq: u64,
+        _bgra: &[u8],
+    ) -> Result<()> {
         bail!("unsupported platform")
     }
 }
@@ -224,7 +220,12 @@ impl ShmFrameReader {
     pub fn open(_name: &str) -> Result<Self> {
         bail!("built-in video playback is currently implemented on Windows only")
     }
-    pub fn read_frame(&self, _expected_width: u32, _expected_height: u32) -> Result<BitmapFrame> {
+    pub fn read_frame(
+        &self,
+        _expected_width: u32,
+        _expected_height: u32,
+        _expected_seq: u64,
+    ) -> Result<BitmapFrame> {
         bail!("unsupported platform")
     }
 }
@@ -236,8 +237,12 @@ impl WasapiOutput {
         anyhow::bail!("built-in audio output is currently implemented on Windows only")
     }
     pub fn start(&self) {}
-    pub fn buffered_frames(&self) -> u32 { 0 }
-    pub fn buffer_frames(&self) -> u32 { 0 }
+    pub fn buffered_frames(&self) -> u32 {
+        0
+    }
+    pub fn buffer_frames(&self) -> u32 {
+        0
+    }
     pub fn write(&mut self, _samples: &[f32]) -> anyhow::Result<bool> {
         anyhow::bail!("unsupported platform")
     }
@@ -245,6 +250,10 @@ impl WasapiOutput {
     pub fn resume(&mut self) {}
     pub fn reset(&mut self) {}
     pub fn set_volume(&self, _level: f32) {}
-    pub fn sample_rate(&self) -> u32 { 44100 }
-    pub fn channels(&self) -> u16 { 2 }
+    pub fn sample_rate(&self) -> u32 {
+        44100
+    }
+    pub fn channels(&self) -> u16 {
+        2
+    }
 }

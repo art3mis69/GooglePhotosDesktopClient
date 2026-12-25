@@ -9,8 +9,8 @@ pub const IMAGE_EXTENSIONS: &[&str] = &[
 ];
 
 pub const VIDEO_EXTENSIONS: &[&str] = &[
-    "mp4", "mov", "webm", "mkv", "avi", "m4v", "3gp", "3g2", "ts", "mts", "m2ts", "mpg",
-    "mpeg", "wmv", "flv",
+    "mp4", "mov", "webm", "mkv", "avi", "m4v", "3gp", "3g2", "ts", "mts", "m2ts", "mpg", "mpeg",
+    "wmv", "flv",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +49,10 @@ impl MonthKey {
                 year: dt.year(),
                 month: dt.month(),
             },
-            None => Self { year: 1970, month: 1 },
+            None => Self {
+                year: 1970,
+                month: 1,
+            },
         }
     }
 
@@ -145,6 +148,9 @@ pub struct ScannedFile {
     pub kind: MediaKind,
     pub size: u64,
     pub mtime: i64,
+    /// Modification time in nanoseconds since the Unix epoch, used for change
+    /// detection so same-second replacements are not missed.
+    pub mtime_ns: i64,
 }
 
 pub fn scan_folder(root: &Path) -> Vec<ScannedFile> {
@@ -180,12 +186,17 @@ pub fn scan_folder_checked(root: &Path) -> (Vec<ScannedFile>, bool) {
             complete = false;
             continue;
         };
-        let mtime = meta
+        let (mtime, mtime_ns) = meta
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+            .map(|d| {
+                (
+                    d.as_secs().min(i64::MAX as u64) as i64,
+                    d.as_nanos().min(i64::MAX as u128) as i64,
+                )
+            })
+            .unwrap_or((0, 0));
 
         results.push(ScannedFile {
             path: path.to_path_buf(),
@@ -193,6 +204,7 @@ pub fn scan_folder_checked(root: &Path) -> (Vec<ScannedFile>, bool) {
             kind,
             size: meta.len(),
             mtime,
+            mtime_ns,
         });
     }
 
@@ -200,20 +212,15 @@ pub fn scan_folder_checked(root: &Path) -> (Vec<ScannedFile>, bool) {
 }
 
 pub fn parse_exif_datetime(raw: &str) -> Option<i64> {
-    let trimmed = raw
-        .trim()
-        .trim_matches('"')
-        .trim_matches('\0')
-        .trim();
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\0').trim();
     // EXIF local date/time has no timezone; interpret it in the local timezone
     // so it matches how the UI displays and groups dates.
     for fmt in ["%Y:%m:%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
-            if let Some(dt) = Local.from_local_datetime(&naive).earliest() {
-                return Some(dt.timestamp());
-            }
+        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt)
+            && let Some(dt) = Local.from_local_datetime(&naive).earliest()
+        {
+            return Some(dt.timestamp());
         }
     }
     None
 }
-

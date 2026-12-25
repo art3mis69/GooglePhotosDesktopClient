@@ -13,8 +13,8 @@ pub use mobile_client::{OauthTokenClient, add_google_account_from_oauth_token};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::hash::{Hash, Hasher};
 use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 /// Generate a random hex token for authenticating localhost-only helper URLs
 /// (the stream proxy and growing-file server). 16 bytes = 32 hex chars.
@@ -40,16 +40,18 @@ pub fn validate_google_url(raw: &str) -> Result<url::Url> {
     if parsed.scheme() != "https" {
         bail!("refusing non-HTTPS URL");
     }
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.port().is_some()
-    {
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.port().is_some() {
         bail!("refusing URL with unexpected authority");
     }
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    let allowed = ["google.com", "googleusercontent.com", "googlevideo.com", "gstatic.com"]
-        .iter()
-        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")));
+    let allowed = [
+        "google.com",
+        "googleusercontent.com",
+        "googlevideo.com",
+        "gstatic.com",
+    ]
+    .iter()
+    .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")));
     if !allowed {
         bail!("refusing untrusted URL host");
     }
@@ -69,6 +71,111 @@ pub(crate) fn google_https_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+/// Validate a URL for the generic HTTP fetcher (background images): only
+/// HTTP(S), no embedded credentials, and no obvious loopback/private targets.
+fn validate_http_url(raw: &str) -> Result<url::Url> {
+    let parsed = url::Url::parse(raw.trim()).context("invalid URL")?;
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        bail!("refusing unsupported URL scheme");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("refusing URL with embedded credentials");
+    }
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") {
+        bail!("refusing loopback URL host");
+    }
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => {
+            if v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+            {
+                bail!("refusing private or link-local URL host");
+            }
+        }
+        Some(url::Host::Ipv6(v6)) => {
+            let first = v6.segments()[0];
+            if v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+            {
+                bail!("refusing private or link-local URL host");
+            }
+        }
+        Some(url::Host::Domain(_)) => {}
+        None => bail!("refusing URL with missing host"),
+    }
+    Ok(parsed)
+}
+
+fn validate_fetch_url(url: &url::Url, google_only: bool) -> Result<url::Url> {
+    if google_only {
+        validate_google_url(url.as_str())
+    } else {
+        validate_http_url(url.as_str())
+    }
+}
+
+/// Perform a GET with explicit, bounded redirect handling.
+///
+/// Callers must build the `ureq::Agent` with `max_redirects(0)` so this helper
+/// is the only code following redirects. With `google_only`, every hop must be
+/// an HTTPS Google host; otherwise HTTP(S) is allowed but loopback/private
+/// hosts are rejected. Sensitive headers are sent only to the original origin
+/// and same-origin HTTPS redirects.
+pub fn get_url_with_redirects(
+    agent: &ureq::Agent,
+    url: &str,
+    headers: &[(String, String)],
+    google_only: bool,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    let mut current = validate_fetch_url(
+        &url::Url::parse(url.trim()).context("invalid URL")?,
+        google_only,
+    )?;
+    let initial_host = current.host_str().unwrap_or("").to_ascii_lowercase();
+    let initial_port = current.port_or_known_default();
+    let mut send_headers = true;
+    for attempt in 0..=5 {
+        let mut req = agent.get(current.as_str());
+        if send_headers {
+            for (name, value) in headers {
+                req = req.header(name.as_str(), value.as_str());
+            }
+        }
+        let resp = req.call().context("HTTP request failed")?;
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if attempt == 5 {
+                bail!("too many redirects");
+            }
+            let location = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .context("redirect response missing Location header")?;
+            let next = current
+                .join(location)
+                .context("redirect response has an invalid Location")?;
+            current = validate_fetch_url(&next, google_only)?;
+            let next_host = current.host_str().unwrap_or("").to_ascii_lowercase();
+            let next_port = current.port_or_known_default();
+            send_headers = current.scheme() == "https"
+                && next_host == initial_host
+                && next_port == initial_port;
+            continue;
+        }
+        return Ok(resp);
+    }
+    bail!("too many redirects")
+}
+
 pub(crate) fn short_key_prefix(key: &str, max_chars: usize) -> String {
     key.chars().take(max_chars).collect()
 }
@@ -85,10 +192,10 @@ pub(crate) fn is_loopback_host(value: &str, port: u16) -> bool {
         Some((h, p)) => (h, Some(p)),
         None => (value, None),
     };
-    if let Some(p) = host_port {
-        if p != port.to_string() {
-            return false;
-        }
+    if let Some(p) = host_port
+        && p != port.to_string()
+    {
+        return false;
     }
     host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
 }
@@ -345,7 +452,10 @@ pub trait GphotosClient: Send {
         } else {
             item.download_image_url()
         };
-        Ok(HttpSource { url, headers: Vec::new() })
+        Ok(HttpSource {
+            url,
+            headers: Vec::new(),
+        })
     }
 
     /// Fetch the DASH streaming manifest for a video (`=mm,dash-vm`).
@@ -420,5 +530,33 @@ pub trait GphotosClient: Send {
             }
         }
         Ok(all)
+    }
+}
+
+#[cfg(test)]
+mod url_security_tests {
+    use super::*;
+
+    #[test]
+    fn google_url_validation_requires_https_and_google_hosts() {
+        assert!(validate_google_url("https://lh3.googleusercontent.com/p/ABC").is_ok());
+        assert!(validate_google_url("http://lh3.googleusercontent.com/p/ABC").is_err());
+        assert!(validate_google_url("https://evilgoogle.com/p/ABC").is_err());
+        assert!(validate_google_url("https://google.com.evil.test/p").is_err());
+        assert!(validate_google_url("https://user@google.com/p").is_err());
+        assert!(validate_google_url("https://google.com:8443/p").is_err());
+    }
+
+    #[test]
+    fn generic_url_validation_rejects_local_and_private_targets() {
+        assert!(validate_http_url("https://example.com/image.jpg").is_ok());
+        assert!(validate_http_url("http://example.com/image.jpg").is_ok());
+        assert!(validate_http_url("http://127.0.0.1/image.jpg").is_err());
+        assert!(validate_http_url("http://localhost/image.jpg").is_err());
+        assert!(validate_http_url("http://10.0.0.5/image.jpg").is_err());
+        assert!(validate_http_url("http://169.254.169.254/latest/meta-data").is_err());
+        assert!(validate_http_url("http://[::1]/image.jpg").is_err());
+        assert!(validate_http_url("file:///etc/passwd").is_err());
+        assert!(validate_http_url("https://user:pass@example.com/image.jpg").is_err());
     }
 }

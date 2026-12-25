@@ -22,12 +22,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Validate tag against Cargo.toml
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.publish_tag || github.ref_name }}
+          PUBLISH_INPUT: ${{ inputs.publish_tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "${{ inputs.publish_tag }}" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "$PUBLISH_INPUT" ]; then
             echo "No publish_tag supplied; building artifacts without publishing."
             exit 0
           fi
-          tag="${{ inputs.publish_tag || github.ref_name }}"
+          tag="$RELEASE_TAG"
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
           if ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "Cargo.toml version '$version' must be numeric MAJOR.MINOR.PATCH for packaging." >&2
@@ -60,7 +63,7 @@ jobs:
       - name: Install Inno Setup
         if: matrix.installer
         shell: pwsh
-        run: choco install innosetup --version=6.7.1 -y --no-progress
+        run: ./scripts/install-innosetup.ps1
       - name: Build portable package (and installer)
         shell: pwsh
         env:
@@ -93,6 +96,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - name: Run tests
+        run: cargo test --workspace --release
       - name: Import macOS signing certificate (optional)
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
@@ -105,6 +110,13 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: bash scripts/package-macos.sh ${{ matrix.arch }}
+      - name: Remove temporary macOS signing keychain
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${RUNNER_TEMP:-}" ] && [ -f "$RUNNER_TEMP/gphotos-signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/gphotos-signing.keychain-db" >/dev/null 2>&1 || true
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: macos-${{ matrix.arch }}
@@ -137,6 +149,8 @@ jobs:
             libfreetype6-dev libwayland-dev libasound2-dev libvulkan-dev \
             libssl-dev build-essential
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+      - name: Run tests
+        run: cargo test --workspace --release
       - name: Install nfpm
         run: |
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2

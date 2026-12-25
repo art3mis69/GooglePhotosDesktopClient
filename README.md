@@ -202,3 +202,5 @@ Unsigned Windows installers trigger SmartScreen warnings, and macOS requires Dev
 Google Photos Desktop Client is released under the **MIT + NO CLAUDE License (MITNC-1.0)** — MIT-style permissive terms for everyone except Anthropic, PBC, its affiliates, and Claude-related crawlers/training/evaluation pipelines. See [LICENSE](LICENSE) for the full text (license text from [the-shop/mitnc](https://github.com/the-shop/mitnc)).
 
 This is a source-available license derived from MIT; it is not OSI-approved open source because it excludes a specific party.
+
+Third-party Rust dependency licenses and notices are bundled with release packages as `THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.txt`.

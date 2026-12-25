@@ -8,17 +8,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Media::MediaFoundation::MFAudioFormat_Float;
 use windows::Win32::Media::MediaFoundation::{
-    IMF2DBuffer, IMF2DBuffer2, IMFMediaType, IMFSourceReader, MF2DBuffer_LockFlags_Read,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
-    MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
-    MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    IMF2DBuffer, IMF2DBuffer2, IMFMediaType, IMFSourceReader, MF_MT_AUDIO_NUM_CHANNELS,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE,
+    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_PD_DURATION,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
     MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-    MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_VERSION, MFCreateAttributes,
-    MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video,
-    MFShutdown, MFStartup, MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoFormat_RGB32,
-    MFVideoFormat_YUY2, MFSTARTUP_FULL,
+    MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
+    MF2DBuffer_LockFlags_Read, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL,
+    MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_FULL, MFShutdown, MFStartup,
+    MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoFormat_RGB32, MFVideoFormat_YUY2,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
@@ -58,10 +57,9 @@ fn unpack_u64_pair(val: u64) -> (u32, u32) {
 
 fn get_duration_ms(reader: &IMFSourceReader) -> u64 {
     unsafe {
-        match reader.GetPresentationAttribute(
-            MF_SOURCE_READER_MEDIASOURCE.0 as u32,
-            &MF_PD_DURATION,
-        ) {
+        match reader
+            .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
+        {
             Ok(prop) => {
                 // Convert PROPVARIANT VT_UI8/VT_I8 (100-ns units) to ms via i64/u64 extraction.
                 if let Ok(hns) = u64::try_from(&prop) {
@@ -150,7 +148,7 @@ impl<'a> BitReader<'a> {
 
     fn se(&mut self) -> Option<i32> {
         let k = self.ue()?;
-        let mag = ((k + 1) / 2) as i32;
+        let mag = k.div_ceil(2) as i32;
         Some(if k % 2 == 1 { mag } else { -mag })
     }
 }
@@ -178,10 +176,10 @@ fn annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
     let mut start: Option<usize> = None;
     while i + 2 < n {
         if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-            if let Some(s) = start.take() {
-                if s < i {
-                    out.push(&data[s..i]);
-                }
+            if let Some(s) = start.take()
+                && s < i
+            {
+                out.push(&data[s..i]);
             }
             i += 3;
             start = Some(i);
@@ -191,10 +189,10 @@ fn annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
             && data[i + 2] == 0
             && data[i + 3] == 1
         {
-            if let Some(s) = start.take() {
-                if s < i {
-                    out.push(&data[s..i]);
-                }
+            if let Some(s) = start.take()
+                && s < i
+            {
+                out.push(&data[s..i]);
             }
             i += 4;
             start = Some(i);
@@ -202,10 +200,10 @@ fn annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
             i += 1;
         }
     }
-    if let Some(s) = start {
-        if s < n {
-            out.push(&data[s..]);
-        }
+    if let Some(s) = start
+        && s < n
+    {
+        out.push(&data[s..]);
     }
     out
 }
@@ -348,6 +346,15 @@ struct YuvColor {
     full_range: bool,
 }
 
+impl Default for YuvColor {
+    fn default() -> Self {
+        Self {
+            matrix: YuvMatrix::Bt709,
+            full_range: false,
+        }
+    }
+}
+
 impl YuvColor {
     /// Resolve the YUV matrix and range. Media Foundation's reported attributes
     /// win; when it has none (common for fragmented MP4 DASH streams), fall
@@ -408,7 +415,56 @@ fn convert_frame_to_bgra(
     dst: &mut [u8],
     dst_w: usize,
     dst_h: usize,
-) {
+) -> Result<()> {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        bail!("invalid frame conversion dimensions");
+    }
+    let dst_need = dst_w
+        .checked_mul(dst_h)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| anyhow::anyhow!("destination frame size overflow"))?;
+    if dst.len() < dst_need {
+        bail!(
+            "destination buffer too small ({}, need {dst_need})",
+            dst.len()
+        );
+    }
+    if nv12 {
+        if src_stride < src_w {
+            bail!("NV12 stride {src_stride} smaller than width {src_w}");
+        }
+        let y_need = src_stride
+            .checked_mul(src_h - 1)
+            .and_then(|n| n.checked_add(src_w))
+            .ok_or_else(|| anyhow::anyhow!("NV12 luma size overflow"))?;
+        let chroma_rows = src_h.div_ceil(2);
+        let uv_need = src_stride
+            .checked_mul(chroma_rows)
+            .ok_or_else(|| anyhow::anyhow!("NV12 chroma size overflow"))?;
+        let total_need = chroma_base
+            .checked_add(uv_need)
+            .ok_or_else(|| anyhow::anyhow!("NV12 buffer size overflow"))?;
+        if chroma_base < y_need || total_need > src.len() {
+            bail!(
+                "NV12 buffer too small: len {}, chroma_base {chroma_base}, need {total_need}",
+                src.len()
+            );
+        }
+    } else {
+        let row_bytes = src_w
+            .checked_mul(4)
+            .ok_or_else(|| anyhow::anyhow!("frame row size overflow"))?;
+        if src_stride < row_bytes {
+            bail!("frame stride {src_stride} smaller than row size {row_bytes}");
+        }
+        let need = src_stride
+            .checked_mul(src_h - 1)
+            .and_then(|n| n.checked_add(row_bytes))
+            .ok_or_else(|| anyhow::anyhow!("frame source size overflow"))?;
+        if need > src.len() {
+            bail!("source buffer too small ({}, need {need})", src.len());
+        }
+    }
     let x_step = (src_w << 16) / dst_w.max(1);
     let y_step = (src_h << 16) / dst_h.max(1);
     if nv12 {
@@ -489,6 +545,7 @@ fn convert_frame_to_bgra(
             }
         }
     }
+    Ok(())
 }
 
 pub fn run_player(
@@ -548,8 +605,12 @@ pub fn run_player(
         let nv12_type: IMFMediaType =
             unsafe { MFCreateMediaType().context("MFCreateMediaType failed")? };
         let ok = unsafe {
-            nv12_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).is_ok()
-                && nv12_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).is_ok()
+            nv12_type
+                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .is_ok()
+                && nv12_type
+                    .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)
+                    .is_ok()
                 && reader
                     .SetCurrentMediaType(
                         MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
@@ -598,21 +659,15 @@ pub fn run_player(
 
     // Row stride for NV12 output (usually == width; may be padded).
     let mut src_stride = width as usize;
-    if nv12 {
-        if let Ok(v) = unsafe { current_type.GetUINT32(&MF_MT_DEFAULT_STRIDE) } {
-            let signed = v as i32;
-            if signed != 0 {
-                src_stride = signed.unsigned_abs() as usize;
-            }
+    if nv12 && let Ok(v) = unsafe { current_type.GetUINT32(&MF_MT_DEFAULT_STRIDE) } {
+        let signed = v as i32;
+        if signed != 0 {
+            src_stride = signed.unsigned_abs() as usize;
         }
     }
 
     let (out_w, out_h) = fit_within(width, height, max_w, max_h);
-    if out_w == 0
-        || out_h == 0
-        || out_w > MAX_FRAME_WIDTH
-        || out_h > MAX_FRAME_HEIGHT
-    {
+    if out_w == 0 || out_h == 0 || out_w > MAX_FRAME_WIDTH || out_h > MAX_FRAME_HEIGHT {
         bail!("unsupported output dimensions: {out_w}x{out_h}");
     }
     // Media Foundation may report colour metadata on the native (decoder)
@@ -730,11 +785,10 @@ pub fn run_player(
         };
         if let Ok(at) = configure_audio() {
             let sample_rate = unsafe {
-                at.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(44100)
+                at.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
+                    .unwrap_or(44100)
             };
-            let channels = unsafe {
-                at.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2) as u16
-            };
+            let channels = unsafe { at.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2) as u16 };
             audio_channels = channels;
             // Open WASAPI output (starts paused; playback starts once the
             // endpoint buffer has been prefilled). If it fails (e.g. no audio
@@ -764,10 +818,10 @@ pub fn run_player(
             let Ok(line) = line else {
                 break;
             };
-            if let Ok(cmd) = serde_json::from_str::<VideoCommand>(&line) {
-                if cmd_tx.send(cmd).is_err() {
-                    break;
-                }
+            if let Ok(cmd) = serde_json::from_str::<VideoCommand>(&line)
+                && cmd_tx.send(cmd).is_err()
+            {
+                break;
             }
         }
         let _ = cmd_tx.send(VideoCommand::Quit);
@@ -813,10 +867,10 @@ pub fn run_player(
                         let now = Instant::now();
                         play_clock = now - Duration::from_millis(last_pos_ms);
                         next_tick = now;
-                        if let Some(ref mut w) = wasapi {
-                            if audio_started {
-                                w.resume();
-                            }
+                        if let Some(ref mut w) = wasapi
+                            && audio_started
+                        {
+                            w.resume();
                         }
                         emit(&VideoEvent::State {
                             playing: true,
@@ -900,33 +954,30 @@ pub fn run_player(
         // Audio is produced only as fast as WASAPI drains it: top the endpoint
         // buffer up to a small lead and otherwise leave it alone. This replaces
         // the old per-video-frame draining that overproduced and dropped samples.
-        if audio_started {
-            if let Some(ref mut w) = wasapi {
-                if !audio_eof {
-                    let more = pump_audio(
-                        &reader,
-                        w,
-                        audio_channels,
-                        AUDIO_LEAD_MS,
-                        &mut audio_write_pos_ms,
-                    )?;
-                    if !more {
-                        audio_eof = true;
-                    }
+        if audio_started && let Some(ref mut w) = wasapi {
+            if !audio_eof {
+                let more = pump_audio(
+                    &reader,
+                    w,
+                    audio_channels,
+                    AUDIO_LEAD_MS,
+                    &mut audio_write_pos_ms,
+                )?;
+                if !more {
+                    audio_eof = true;
                 }
-                // Lock the video clock to the audio device's actual playback
-                // position (written media time minus frames still queued in
-                // WASAPI). This removes long-term drift between the system
-                // clock and the audio endpoint clock and keeps lip-sync tight.
-                let buffered = w.buffered_frames();
-                if !audio_eof || buffered > 0 {
-                    if let Some(write_pos) = audio_write_pos_ms {
-                        let buffered_ms =
-                            buffered as u64 * 1000 / (w.sample_rate().max(1) as u64);
-                        let played_ms = write_pos.saturating_sub(buffered_ms);
-                        play_clock = Instant::now() - Duration::from_millis(played_ms);
-                    }
-                }
+            }
+            // Lock the video clock to the audio device's actual playback
+            // position (written media time minus frames still queued in
+            // WASAPI). This removes long-term drift between the system
+            // clock and the audio endpoint clock and keeps lip-sync tight.
+            let buffered = w.buffered_frames();
+            if (!audio_eof || buffered > 0)
+                && let Some(write_pos) = audio_write_pos_ms
+            {
+                let buffered_ms = buffered as u64 * 1000 / (w.sample_rate().max(1) as u64);
+                let played_ms = write_pos.saturating_sub(buffered_ms);
+                play_clock = Instant::now() - Duration::from_millis(played_ms);
             }
         }
 
@@ -986,11 +1037,12 @@ pub fn run_player(
                 seq += 1;
                 last_pos_ms = pos;
                 shm.write_frame(out_w, out_h, seq, &frame_buf)?;
-                if !dumped_frame && pos >= 1000 {
-                    if let Some(ref p) = dump_path {
-                        dump_frame_bmp(p, &frame_buf, out_w, out_h);
-                        dumped_frame = true;
-                    }
+                if !dumped_frame
+                    && pos >= 1000
+                    && let Some(ref p) = dump_path
+                {
+                    dump_frame_bmp(p, &frame_buf, out_w, out_h);
+                    dumped_frame = true;
                 }
 
                 emit(&VideoEvent::Frame {
@@ -1006,13 +1058,8 @@ pub fn run_player(
                         // presentation time), start audio and anchor the video
                         // clock to the frame PTS.
                         audio_write_pos_ms = Some(pos);
-                        let more = pump_audio(
-                            &reader,
-                            w,
-                            audio_channels,
-                            120,
-                            &mut audio_write_pos_ms,
-                        )?;
+                        let more =
+                            pump_audio(&reader, w, audio_channels, 120, &mut audio_write_pos_ms)?;
                         audio_eof = !more;
                         w.start();
                         audio_started = true;
@@ -1022,8 +1069,7 @@ pub fn run_player(
                     } else {
                         // Schedule the next frame against the (audio-locked)
                         // wall clock using the frame PTS.
-                        next_tick =
-                            play_clock + Duration::from_millis(pos) + frame_interval;
+                        next_tick = play_clock + Duration::from_millis(pos) + frame_interval;
                         let now2 = Instant::now();
                         if next_tick + Duration::from_millis(500) < now2 {
                             // Fell far behind (long stall): resync the clock.
@@ -1035,13 +1081,12 @@ pub fn run_player(
                                 "[mf {:.2}] frame pos={}ms buffered_audio={}ms",
                                 mf_ts(),
                                 pos,
-                                w.buffered_frames() as u64 * 1000
-                                    / (w.sample_rate().max(1) as u64)
+                                w.buffered_frames() as u64 * 1000 / (w.sample_rate().max(1) as u64)
                             );
                         }
                     }
                 } else {
-                    next_tick = next_tick + frame_interval;
+                    next_tick += frame_interval;
                     if next_tick < Instant::now() {
                         next_tick = Instant::now();
                     }
@@ -1239,9 +1284,7 @@ fn dump_frame_bmp(path: &std::path::Path, bgra: &[u8], w: u32, h: u32) {
             out.push(p[1]);
             out.push(p[2]);
         }
-        for _ in 0..pad {
-            out.push(0);
-        }
+        out.resize(out.len() + pad, 0);
     }
     let _ = std::fs::write(path, &out);
 }
@@ -1278,23 +1321,24 @@ fn nv12_layout(
     let align16 = (w + 15) & !15;
     let mut chosen: Option<(usize, usize)> = None;
     // The decoder's 2D buffer pitch is authoritative when it fits.
-    if let Some(p) = pitch_hint {
-        if p >= w && p.checked_mul(h)?.checked_mul(3)? / 2 <= avail {
-            let rows = (avail * 2 / 3) / p;
-            if rows >= h && rows <= h + 128 && p.checked_mul(rows)?.checked_mul(3)? / 2 <= avail {
-                chosen = Some((p, rows));
-            } else {
-                chosen = Some((p, h));
-            }
+    if let Some(p) = pitch_hint
+        && p >= w
+        && p.checked_mul(h)?.checked_mul(3)? / 2 <= avail
+    {
+        let rows = (avail * 2 / 3) / p;
+        if rows >= h && rows <= h + 128 && p.checked_mul(rows)?.checked_mul(3)? / 2 <= avail {
+            chosen = Some((p, rows));
+        } else {
+            chosen = Some((p, h));
         }
     }
     if chosen.is_none() {
         // Prefer a stride that exactly accounts for the buffer as a padded
         // 4:2:0 frame (e.g. 854 -> 864, 1080 -> 1088 rows).
-        if avail % 3 == 0 {
+        if avail.is_multiple_of(3) {
             let yuv = avail / 3 * 2;
             for cand in [align16, src_stride.max(w), w] {
-                if cand < w || yuv % cand != 0 {
+                if cand < w || !yuv.is_multiple_of(cand) {
                     continue;
                 }
                 let rows = yuv / cand;
@@ -1414,52 +1458,50 @@ fn decode_next_frame(
     // the decoder pads rows to a macroblock boundary (854 -> 864), and the
     // copied contiguous NV12 buffer keeps that padded pitch.
     let mut pitch_hint: Option<usize> = None;
-    if nv12 {
-        if let Ok(mbuf) = unsafe { sample.GetBufferByIndex(0) } {
-            if let Ok(b2) = mbuf.cast::<IMF2DBuffer2>() {
-                let mut scan = std::ptr::null_mut();
-                let mut pitch = 0i32;
-                let mut start = std::ptr::null_mut();
-                let mut len = 0u32;
-                if unsafe {
-                    b2.Lock2DSize(
-                        MF2DBuffer_LockFlags_Read,
-                        &mut scan,
-                        &mut pitch,
-                        &mut start,
-                        &mut len,
-                    )
+    if nv12 && let Ok(mbuf) = unsafe { sample.GetBufferByIndex(0) } {
+        if let Ok(b2) = mbuf.cast::<IMF2DBuffer2>() {
+            let mut scan = std::ptr::null_mut();
+            let mut pitch = 0i32;
+            let mut start = std::ptr::null_mut();
+            let mut len = 0u32;
+            if unsafe {
+                b2.Lock2DSize(
+                    MF2DBuffer_LockFlags_Read,
+                    &mut scan,
+                    &mut pitch,
+                    &mut start,
+                    &mut len,
+                )
+            }
+            .is_ok()
+            {
+                if mf_debug {
+                    eprintln!(
+                        "[mf] 2dBuf2 pitch={} len={} scan_start_off={}",
+                        pitch,
+                        len,
+                        scan as isize - start as isize
+                    );
                 }
-                .is_ok()
-                {
-                    if mf_debug {
-                        eprintln!(
-                            "[mf] 2dBuf2 pitch={} len={} scan_start_off={}",
-                            pitch,
-                            len,
-                            scan as isize - start as isize
-                        );
-                    }
-                    if pitch != 0 {
-                        pitch_hint = Some(pitch.unsigned_abs() as usize);
-                    }
-                    if let Ok(b1) = mbuf.cast::<IMF2DBuffer>() {
-                        let _ = unsafe { b1.Unlock2D() };
-                    }
+                if pitch != 0 {
+                    pitch_hint = Some(pitch.unsigned_abs() as usize);
                 }
-            } else if let Ok(b1) = mbuf.cast::<IMF2DBuffer>() {
-                let mut scan = std::ptr::null_mut();
-                let mut pitch = 0i32;
-                if unsafe { b1.Lock2D(&mut scan, &mut pitch) }.is_ok() {
-                    let len = unsafe { b1.GetContiguousLength().unwrap_or(0) };
-                    if mf_debug {
-                        eprintln!("[mf] 2dBuf pitch={} contig_len={}", pitch, len);
-                    }
-                    if pitch != 0 {
-                        pitch_hint = Some(pitch.unsigned_abs() as usize);
-                    }
+                if let Ok(b1) = mbuf.cast::<IMF2DBuffer>() {
                     let _ = unsafe { b1.Unlock2D() };
                 }
+            }
+        } else if let Ok(b1) = mbuf.cast::<IMF2DBuffer>() {
+            let mut scan = std::ptr::null_mut();
+            let mut pitch = 0i32;
+            if unsafe { b1.Lock2D(&mut scan, &mut pitch) }.is_ok() {
+                let len = unsafe { b1.GetContiguousLength().unwrap_or(0) };
+                if mf_debug {
+                    eprintln!("[mf] 2dBuf pitch={} contig_len={}", pitch, len);
+                }
+                if pitch != 0 {
+                    pitch_hint = Some(pitch.unsigned_abs() as usize);
+                }
+                let _ = unsafe { b1.Unlock2D() };
             }
         }
     }
@@ -1486,11 +1528,14 @@ fn decode_next_frame(
         } else {
             let row = w * 4;
             if avail < row * h {
-                bail!("unexpected video buffer size: got {avail}, expected >= {}", row * h);
+                bail!(
+                    "unexpected video buffer size: got {avail}, expected >= {}",
+                    row * h
+                );
             }
             let stride = if src_stride >= row && avail >= src_stride * h {
                 src_stride
-            } else if avail % h == 0 && avail / h >= row {
+            } else if avail.is_multiple_of(h) && avail / h >= row {
                 avail / h
             } else {
                 row
@@ -1521,7 +1566,7 @@ fn decode_next_frame(
             dst_bgra,
             dst_w as usize,
             dst_h as usize,
-        );
+        )?;
         Ok(())
     })();
 
@@ -1534,7 +1579,6 @@ fn decode_next_frame(
     Ok(Some((pos_ms, false)))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1543,9 +1587,9 @@ mod tests {
     fn parses_h264_sps_vui_colour() {
         // High profile SPS with VUI colour description (BT.709 limited).
         let seq = [
-            0x00u8, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28, 0xac, 0xd3, 0x01, 0xe0, 0x08,
-            0x9f, 0x97, 0x01, 0x6a, 0x02, 0x02, 0x02, 0x80, 0x00, 0x01, 0xf4, 0x80, 0x00, 0x75,
-            0x30, 0x07, 0x8c, 0x18, 0x9c, 0x00, 0x00, 0x01, 0x68, 0xee, 0xbc, 0xb0,
+            0x00u8, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28, 0xac, 0xd3, 0x01, 0xe0, 0x08, 0x9f,
+            0x97, 0x01, 0x6a, 0x02, 0x02, 0x02, 0x80, 0x00, 0x01, 0xf4, 0x80, 0x00, 0x75, 0x30,
+            0x07, 0x8c, 0x18, 0x9c, 0x00, 0x00, 0x01, 0x68, 0xee, 0xbc, 0xb0,
         ];
         let c = parse_h264_sps_color(&seq).expect("sps color");
         assert_eq!(c.matrix, Some(1));
@@ -1571,5 +1615,132 @@ mod tests {
         let c = YuvColor::from_attrs(None, None, None, 1080, None);
         assert_eq!(c.matrix, YuvMatrix::Bt709);
         assert!(!c.full_range);
+    }
+
+    #[test]
+    fn nv12_layout_handles_odd_and_padded_dimensions() {
+        assert!(nv12_layout(0, 0, 0, 0, None).is_none());
+        assert!(nv12_layout(10, 4, 4, 4, None).is_none());
+        // 3x3 with a padded luma plane (4 rows) and 3-byte stride.
+        assert_eq!(nv12_layout(21, 3, 3, 3, None), Some((3, 12)));
+        // 5x3 tightly packed has 3 luma + 2 chroma rows.
+        assert_eq!(nv12_layout(25, 5, 3, 5, None), Some((5, 15)));
+        // Decoder pitch hint wins when it fits (854x480 padded to 864).
+        let padded = 864usize * 480 * 3 / 2;
+        assert_eq!(
+            nv12_layout(padded, 854, 480, 854, Some(864)),
+            Some((864, 864 * 480))
+        );
+        assert!(nv12_layout(usize::MAX, usize::MAX, usize::MAX, 1, None).is_none());
+    }
+
+    #[test]
+    fn convert_nv12_odd_dimensions_and_rejects_short_buffers() {
+        // 3x3 NV12, stride 3, chroma base 12 (padded luma area), Y=235, UV=128.
+        let mut src = vec![0u8; 18];
+        src[..9].fill(235);
+        src[12..18].fill(128);
+        let mut dst = vec![0u8; 2 * 2 * 4];
+        convert_frame_to_bgra(
+            &src,
+            3,
+            3,
+            3,
+            true,
+            12,
+            YuvColor {
+                matrix: YuvMatrix::Bt709,
+                full_range: false,
+            },
+            &mut dst,
+            2,
+            2,
+        )
+        .unwrap();
+        for px in dst.as_chunks::<4>().0 {
+            assert_eq!(px[3], 255);
+            assert!(px[0] >= 250 && px[1] >= 250 && px[2] >= 250, "pixel={px:?}");
+        }
+
+        // Short NV12 / BGRA source and short destination must error, not panic.
+        let mut tiny_dst = vec![0u8; 15];
+        assert!(
+            convert_frame_to_bgra(
+                &src,
+                3,
+                3,
+                3,
+                true,
+                12,
+                YuvColor::default(),
+                &mut tiny_dst,
+                2,
+                2
+            )
+            .is_err()
+        );
+        let short = vec![0u8; 11];
+        assert!(
+            convert_frame_to_bgra(
+                &short,
+                3,
+                3,
+                3,
+                true,
+                12,
+                YuvColor::default(),
+                &mut dst,
+                2,
+                2
+            )
+            .is_err()
+        );
+        let bgra = vec![0u8; 8];
+        assert!(
+            convert_frame_to_bgra(
+                &bgra,
+                2,
+                2,
+                8,
+                false,
+                0,
+                YuvColor::default(),
+                &mut dst,
+                2,
+                2
+            )
+            .is_err()
+        );
+        let good = vec![0u8; 16];
+        assert!(
+            convert_frame_to_bgra(
+                &good,
+                2,
+                2,
+                8,
+                false,
+                0,
+                YuvColor::default(),
+                &mut dst,
+                2,
+                2
+            )
+            .is_ok()
+        );
+        assert!(
+            convert_frame_to_bgra(
+                &good,
+                0,
+                2,
+                8,
+                false,
+                0,
+                YuvColor::default(),
+                &mut dst,
+                2,
+                2
+            )
+            .is_err()
+        );
     }
 }

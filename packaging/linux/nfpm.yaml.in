@@ -60,3 +60,7 @@ contents:
     dst: /usr/share/icons/hicolor/scalable/apps/google-photos-desktop-client.svg
   - src: @STAGE@/usr/share/doc/google-photos-desktop-client/LICENSE
     dst: /usr/share/doc/google-photos-desktop-client/LICENSE
+  - src: @STAGE@/usr/share/doc/google-photos-desktop-client/THIRD_PARTY_NOTICES.md
+    dst: /usr/share/doc/google-photos-desktop-client/THIRD_PARTY_NOTICES.md
+  - src: @STAGE@/usr/share/doc/google-photos-desktop-client/THIRD_PARTY_LICENSES.txt
+    dst: /usr/share/doc/google-photos-desktop-client/THIRD_PARTY_LICENSES.txt

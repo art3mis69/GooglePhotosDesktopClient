@@ -24,4 +24,3 @@ pub struct BitmapFrame {
     /// Tightly packed BGRA8 pixels (`width * height * 4` bytes).
     pub bgra: Vec<u8>,
 }
-

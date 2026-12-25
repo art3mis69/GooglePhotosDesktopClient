@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GetDIBits, GetObjectW, BITMAP,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDIBits, GetObjectW,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_ALL_ACCESS, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
@@ -19,8 +19,8 @@ use windows::Win32::System::Memory::{
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
-    SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY, ShellExecuteW,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIGDN_FILESYSPATH, SIIGBF_BIGGERSIZEOK,
+    SIIGBF_THUMBNAILONLY, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, PWSTR};
@@ -51,9 +51,8 @@ impl Drop for ComGuard {
 pub fn extract_thumbnail(path: &Path, max_dim: u32) -> Result<BitmapFrame> {
     let _com = ComGuard::init();
     let hpath = HSTRING::from(path.as_os_str());
-    let factory: IShellItemImageFactory =
-        unsafe { SHCreateItemFromParsingName(&hpath, None) }
-            .with_context(|| format!("SHCreateItemFromParsingName failed for {}", path.display()))?;
+    let factory: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(&hpath, None) }
+        .with_context(|| format!("SHCreateItemFromParsingName failed for {}", path.display()))?;
 
     let req_size = SIZE {
         cx: max_dim as i32,
@@ -66,7 +65,12 @@ pub fn extract_thumbnail(path: &Path, max_dim: u32) -> Result<BitmapFrame> {
             .GetImage(req_size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK)
             .or_else(|_| factory.GetImage(req_size, SIIGBF_BIGGERSIZEOK))
     }
-    .with_context(|| format!("IShellItemImageFactory::GetImage failed for {}", path.display()))?;
+    .with_context(|| {
+        format!(
+            "IShellItemImageFactory::GetImage failed for {}",
+            path.display()
+        )
+    })?;
 
     let result = hbitmap_to_bgra(hbitmap.0);
     unsafe {
@@ -141,8 +145,8 @@ fn hbitmap_to_bgra(hbitmap_raw: *mut core::ffi::c_void) -> Result<BitmapFrame> {
     }
 
     // Ensure opaque alpha if shell returned 0-alpha RGB bytes.
-    if bgra.chunks_exact(4).all(|px| px[3] == 0) {
-        for px in bgra.chunks_exact_mut(4) {
+    if bgra.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }
@@ -163,7 +167,9 @@ pub fn pick_folder() -> Option<PathBuf> {
         dialog
             .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
             .ok()?;
-        dialog.SetTitle(&HSTRING::from("Select media folder")).ok()?;
+        dialog
+            .SetTitle(&HSTRING::from("Select media folder"))
+            .ok()?;
         if dialog.Show(None).is_err() {
             return None;
         }
@@ -184,9 +190,7 @@ pub fn pick_executable() -> Option<PathBuf> {
         dialog
             .SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)
             .ok()?;
-        dialog
-            .SetTitle(&HSTRING::from("Select executable"))
-            .ok()?;
+        dialog.SetTitle(&HSTRING::from("Select executable")).ok()?;
         let exe_name = HSTRING::from("Executables");
         let exe_spec = HSTRING::from("*.exe");
         let all_name = HSTRING::from("All files");
@@ -223,7 +227,9 @@ pub fn pick_subtitle_file() -> Option<PathBuf> {
         dialog
             .SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)
             .ok()?;
-        dialog.SetTitle(&HSTRING::from("Select subtitle file")).ok()?;
+        dialog
+            .SetTitle(&HSTRING::from("Select subtitle file"))
+            .ok()?;
         let sub_name = HSTRING::from("Subtitles (*.srt;*.vtt)");
         let sub_spec = HSTRING::from("*.srt;*.vtt");
         let all_name = HSTRING::from("All files");
@@ -264,7 +270,11 @@ pub fn open_in_default_app(path: &Path) -> Result<()> {
         )
     };
     if (ret.0 as isize) <= 32 {
-        bail!("ShellExecuteW failed for {} (code {})", path.display(), ret.0 as isize);
+        bail!(
+            "ShellExecuteW failed for {} (code {})",
+            path.display(),
+            ret.0 as isize
+        );
     }
     Ok(())
 }
@@ -350,7 +360,16 @@ impl ShmFrameWriter {
     }
 
     /// Writes a BGRA frame into shared memory and records `(width, height, seq)` in the header.
+    ///
+    /// Cross-process synchronization uses a seqlock: the header sequence is
+    /// made odd before copying pixels and even afterwards. The pixel copy is
+    /// intentionally non-atomic; the version check in `read_frame` rejects a
+    /// frame if the sequence changed during the copy. Callers must provide a
+    /// new `seq` for every write.
     pub fn write_frame(&mut self, width: u32, height: u32, seq: u64, bgra: &[u8]) -> Result<()> {
+        if width == 0 || height == 0 {
+            bail!("invalid frame dimensions: {width}x{height}");
+        }
         let needed = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4))
@@ -417,11 +436,16 @@ impl ShmFrameReader {
         expected_height: u32,
         expected_seq: u64,
     ) -> Result<BitmapFrame> {
+        if expected_width == 0 || expected_height == 0 {
+            bail!("invalid requested frame dimensions: {expected_width}x{expected_height}");
+        }
         let needed = (expected_width as usize)
             .checked_mul(expected_height as usize)
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| {
-                anyhow::anyhow!("requested frame dimensions overflow: {expected_width}x{expected_height}")
+                anyhow::anyhow!(
+                    "requested frame dimensions overflow: {expected_width}x{expected_height}"
+                )
             })?;
         let total = SHM_HEADER_SIZE
             .checked_add(needed)
@@ -467,15 +491,14 @@ impl Drop for ShmFrameReader {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // WASAPI audio output
 // ---------------------------------------------------------------------------
 
 use windows::Win32::Media::Audio::{
-    IAudioClient, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, WAVEFORMATEX,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient, IAudioRenderClient, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
 };
 use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
 use windows::Win32::System::Com::CLSCTX_ALL;
@@ -493,9 +516,23 @@ pub struct WasapiOutput {
 
 unsafe impl Send for WasapiOutput {}
 
+fn validate_audio_format(sample_rate: u32, channels: u16) -> Result<(u32, u32)> {
+    if sample_rate == 0 || sample_rate > 384_000 || channels == 0 || channels > 32 {
+        bail!("invalid audio format: {sample_rate} Hz, {channels} channels");
+    }
+    let block_align = (channels as u32)
+        .checked_mul(4)
+        .ok_or_else(|| anyhow::anyhow!("audio block alignment overflow"))?;
+    let avg_bytes = sample_rate
+        .checked_mul(block_align)
+        .ok_or_else(|| anyhow::anyhow!("audio byte rate overflow"))?;
+    Ok((block_align, avg_bytes))
+}
+
 impl WasapiOutput {
     /// Open the default audio render device at the requested sample rate and channel count.
     pub fn open(sample_rate: u32, channels: u16) -> Result<Self> {
+        let (block_align, avg_bytes) = validate_audio_format(sample_rate, channels)?;
         unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
@@ -514,12 +551,11 @@ impl WasapiOutput {
                 .context("IMMDevice::Activate IAudioClient failed")?;
 
             // Build a WAVEFORMATEX for float32 PCM.
-            let block_align = (channels as u32) * 4; // 4 bytes per f32 sample
             let fmt = WAVEFORMATEX {
                 wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
                 nChannels: channels,
                 nSamplesPerSec: sample_rate,
-                nAvgBytesPerSec: sample_rate * block_align,
+                nAvgBytesPerSec: avg_bytes,
                 nBlockAlign: block_align as u16,
                 wBitsPerSample: 32,
                 cbSize: 0,
@@ -608,8 +644,7 @@ impl WasapiOutput {
                 if buf_ptr.is_null() {
                     bail!("IAudioRenderClient::GetBuffer returned a null pointer");
                 }
-                let src =
-                    &samples[written * channels..(written + frames) * channels];
+                let src = &samples[written * channels..(written + frames) * channels];
                 std::ptr::copy_nonoverlapping(
                     src.as_ptr() as *const u8,
                     buf_ptr,
@@ -625,11 +660,15 @@ impl WasapiOutput {
     }
 
     pub fn pause(&mut self) {
-        unsafe { let _ = self.client.Stop(); }
+        unsafe {
+            let _ = self.client.Stop();
+        }
     }
 
     pub fn resume(&mut self) {
-        unsafe { let _ = self.client.Start(); }
+        unsafe {
+            let _ = self.client.Start();
+        }
     }
 
     /// Stop and flush the queued audio (used on seek before restarting).
@@ -650,12 +689,89 @@ impl WasapiOutput {
         }
     }
 
-    pub fn sample_rate(&self) -> u32 { self.sample_rate }
-    pub fn channels(&self) -> u16 { self.channels }
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
 }
 
 impl Drop for WasapiOutput {
     fn drop(&mut self) {
-        unsafe { let _ = self.client.Stop(); }
+        unsafe {
+            let _ = self.client.Stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_shm_name(tag: &str) -> String {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!(
+            "Local\\lv_shm_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            nanos
+        )
+    }
+
+    #[test]
+    fn audio_format_validation_rejects_invalid_values() {
+        assert!(validate_audio_format(0, 2).is_err());
+        assert!(validate_audio_format(48_000, 0).is_err());
+        assert!(validate_audio_format(48_000, 33).is_err());
+        assert!(validate_audio_format(400_000, 2).is_err());
+        assert_eq!(validate_audio_format(48_000, 2).unwrap(), (8, 384_000));
+    }
+
+    #[test]
+    fn shm_frame_rejects_invalid_buffers() {
+        let name = unique_shm_name("invalid");
+        let mut writer = ShmFrameWriter::create(&name).unwrap();
+        assert!(writer.write_frame(0, 2, 1, &[]).is_err());
+        assert!(writer.write_frame(2, 0, 1, &[]).is_err());
+        assert!(writer.write_frame(2, 2, 1, &[0u8; 3]).is_err());
+        let reader = ShmFrameReader::open(&name).unwrap();
+        assert!(reader.read_frame(0, 2, 1).is_err());
+        assert!(reader.read_frame(2, 2, 1).is_err());
+    }
+
+    #[test]
+    fn shm_seqlock_never_returns_a_torn_frame_under_concurrent_writes() {
+        let name = unique_shm_name("stress");
+        let mut writer = ShmFrameWriter::create(&name).unwrap();
+        let frame_a: Vec<u8> = (0..64)
+            .map(|i| (i as u8).wrapping_mul(3).wrapping_add(1))
+            .collect();
+        writer.write_frame(4, 4, 1, &frame_a).unwrap();
+        let reader = ShmFrameReader::open(&name).unwrap();
+        assert_eq!(reader.read_frame(4, 4, 1).unwrap().bgra, frame_a);
+
+        let handle = std::thread::spawn(move || {
+            for seq in 2..=500u64 {
+                let frame = vec![seq as u8; 64];
+                writer.write_frame(4, 4, seq, &frame).unwrap();
+            }
+        });
+
+        let mut accepted = 0;
+        for _ in 0..2_000 {
+            if let Ok(frame) = reader.read_frame(4, 4, 1) {
+                assert_eq!(frame.bgra, frame_a, "reader observed a torn frame");
+                accepted += 1;
+            }
+        }
+        handle.join().unwrap();
+        let final_frame = reader.read_frame(4, 4, 500).unwrap();
+        assert_eq!(final_frame.bgra, vec![500u64 as u8; 64]);
+        assert!(accepted <= 2_000);
     }
 }

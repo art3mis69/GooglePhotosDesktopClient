@@ -92,6 +92,8 @@ New-Item -ItemType Directory -Force $portableDir | Out-Null
 Copy-Item $appExe $portableDir
 Copy-Item $videoExe $portableDir
 Copy-Item (Join-Path $root "LICENSE") $portableDir
+Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $portableDir
+Copy-Item (Join-Path $root "THIRD_PARTY_LICENSES.txt") $portableDir
 Copy-Item (Join-Path $root "README.md") $portableDir
 Set-Content -Path (Join-Path $portableDir "portable.txt") -Value "Portable mode: settings, library index and caches are stored in the data folder next to this executable." -Encoding ASCII
 
