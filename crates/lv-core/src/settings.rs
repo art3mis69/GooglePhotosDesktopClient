@@ -127,6 +127,11 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub video_gpu_acceleration: bool,
 
+    /// Recent search queries, newest first (shown when the search box is
+    /// focused). Cleared from Settings -> Library.
+    #[serde(default)]
+    pub search_history: Vec<String>,
+
     /// Optional custom folder for temporary files (streaming buffers and
     /// original downloads). Empty = the system temp directory.
     #[serde(default)]
@@ -180,6 +185,7 @@ impl std::fmt::Debug for AppSettings {
             .field("theme_name", &self.theme_name)
             .field("video_quality", &self.video_quality)
             .field("video_gpu_acceleration", &self.video_gpu_acceleration)
+            .field("search_history_count", &self.search_history.len())
             .field("temp_dir", &path_state(&self.temp_dir))
             .field("downloads_dir", &path_state(&self.downloads_dir))
             .field("background_url", &background_state)
@@ -215,6 +221,7 @@ impl Default for AppSettings {
             theme_name: String::new(),
             video_quality: String::new(),
             video_gpu_acceleration: true,
+            search_history: Vec::new(),
             temp_dir: String::new(),
             downloads_dir: String::new(),
             background_url: default_background_source(),
@@ -941,12 +948,14 @@ mod tests {
         s.video_quality = "original".into();
         assert!(s.video_gpu_acceleration);
         s.video_gpu_acceleration = false;
+        s.search_history = vec!["beach".into(), "2024".into()];
         s.temp_dir = r"D:\LocalView\Temp".into();
         s.downloads_dir = r"D:\LocalView\Downloads".into();
         s.save(dir.path()).unwrap();
         let reloaded = AppSettings::load(dir.path());
         assert_eq!(reloaded.video_quality, "original");
         assert!(!reloaded.video_gpu_acceleration);
+        assert_eq!(reloaded.search_history, vec!["beach", "2024"]);
         assert_eq!(reloaded.temp_dir, r"D:\LocalView\Temp");
         assert_eq!(reloaded.downloads_dir, r"D:\LocalView\Downloads");
         assert_eq!(

@@ -65,7 +65,7 @@ const CONTENT_ROW_H: f32 = 78.0;
 const CONTENT_GAP: f32 = 8.0;
 
 // ---------------------------------------------------------------------------
-// WallItem â€” unified view of local and cloud media
+// WallItem — unified view of local and cloud media
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -660,7 +660,7 @@ fn compute_auto_tags(entries: &[(String, String, u32, u32)]) -> HashMap<String, 
 }
 
 // Convert WallItem slice to MediaItem slice for the layout engine (which only needs aspect_ratio
-// and id â€” both are available via WallItem's inherent methods). When `group_by_month` is
+// and id — both are available via WallItem's inherent methods). When `group_by_month` is
 // false (name/size/duration sorts), all items share one synthetic bucket so the layout
 // engine does not insert month headers between non-chronological items.
 fn items_to_media_items(items: &[WallItem], group_by_month: bool) -> Vec<MediaItem> {
@@ -856,7 +856,7 @@ fn fetch_url_bytes(url: &str) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Fetch background image bytes from an online source: `"bing-daily"` resolves
-/// Bing's daily photo (1920Ã—1080 JPEG), anything else is fetched as a direct
+/// Bing's daily photo (1920×1080 JPEG), anything else is fetched as a direct
 /// http(s) image URL. Capped at 16 MB with timeouts so it never hangs or eats
 /// resources.
 fn fetch_background_image_bytes(source: &str) -> anyhow::Result<Vec<u8>> {
@@ -1618,7 +1618,7 @@ fn format_duration(ms: u64) -> String {
 
 fn format_bytes(n: u64) -> String {
     if n == 0 {
-        "â€”".to_string()
+        "—".to_string()
     } else if n >= 1_000_000_000 {
         format!("{:.2} GB", n as f64 / 1_000_000_000.0)
     } else if n >= 1_000_000 {
@@ -1635,7 +1635,7 @@ fn format_date(ts: i64) -> String {
     DateTime::from_timestamp(ts, 0)
         .map(|dt| {
             dt.with_timezone(&Local)
-                .format("%b %d, %Y Â· %H:%M")
+                .format("%b %d, %Y · %H:%M")
                 .to_string()
         })
         .unwrap_or_default()
@@ -1809,14 +1809,14 @@ impl ViewMode {
     /// Small glyph shown in the View menu (evokes the Windows View flyout).
     fn glyph(self) -> &'static str {
         match self {
-            ViewMode::ExtraLarge => "â–£",
-            ViewMode::Large => "â–¢",
-            ViewMode::Medium => "â–«",
-            ViewMode::Small => "â–ª",
-            ViewMode::List => "â‰£",
-            ViewMode::Details => "â˜°",
-            ViewMode::Tiles => "âŠž",
-            ViewMode::Content => "â˜·",
+            ViewMode::ExtraLarge => "▣",
+            ViewMode::Large => "▢",
+            ViewMode::Medium => "▫",
+            ViewMode::Small => "▪",
+            ViewMode::List => "≣",
+            ViewMode::Details => "☰",
+            ViewMode::Tiles => "⊞",
+            ViewMode::Content => "☷",
         }
     }
 
@@ -1948,8 +1948,8 @@ impl SortMode {
         match self {
             SortMode::Newest => "Newest first",
             SortMode::Oldest => "Oldest first",
-            SortMode::NameAsc => "Name Aâ€“Z",
-            SortMode::NameDesc => "Name Zâ€“A",
+            SortMode::NameAsc => "Name A–Z",
+            SortMode::NameDesc => "Name Z–A",
             SortMode::Largest => "Largest first",
             SortMode::Smallest => "Smallest first",
             SortMode::Longest => "Longest videos",
@@ -2234,9 +2234,12 @@ enum CloudVideoStart {
         url: String,
         manifest: String,
         variants: Vec<DashVideoVariant>,
+        /// The saved preference is Original: play this preview while the
+        /// original downloads in the background, then switch to the original.
+        play_original: bool,
     },
-    /// The user explicitly chose Original quality: skip the 1080p DASH
-    /// preview and download/play the original directly.
+    /// Original was chosen but no DASH preview could be started: download and
+    /// play the original directly.
     OriginalOnly {
         manifest: Option<String>,
         variants: Vec<DashVideoVariant>,
@@ -2278,11 +2281,11 @@ impl SettingsTab {
 
     fn glyph(self) -> &'static str {
         match self {
-            SettingsTab::Appearance => "â—",
-            SettingsTab::Playback => "â–¶",
-            SettingsTab::Library => "â–¤",
-            SettingsTab::Storage => "â–¥",
-            SettingsTab::Accounts => "â˜",
+            SettingsTab::Appearance => "◐",
+            SettingsTab::Playback => "▶",
+            SettingsTab::Library => "▤",
+            SettingsTab::Storage => "▥",
+            SettingsTab::Accounts => "☁",
         }
     }
 }
@@ -2669,7 +2672,7 @@ impl LocalViewApp {
         let generation = self.background_generation;
         self.background_loading = true;
         self.background_error = None;
-        self.status_text = "Fetching background imageâ€¦".into();
+        self.status_text = "Fetching background image…".into();
         self.status_is_error = false;
         let cache_path = self.background_cache_path();
         let cache_tmp = cache_path.with_file_name(format!(
@@ -2745,7 +2748,7 @@ impl LocalViewApp {
     fn apply_background_url_draft(&mut self, cx: &mut Context<Self>) {
         let url = self.background_url_draft.trim().to_string();
         if url.is_empty() {
-            self.status_text = "Enter an image URL (https://â€¦)".into();
+            self.status_text = "Enter an image URL (https://…)".into();
             self.status_is_error = false;
             cx.notify();
             return;
@@ -2771,7 +2774,7 @@ impl LocalViewApp {
         }
         self.background_loading = false;
         self.background_error = None;
-        self.status_text = "Background image cleared â€” using the flat theme background".into();
+        self.status_text = "Background image cleared — using the flat theme background".into();
         self.status_is_error = false;
         cx.notify();
     }
@@ -2972,6 +2975,25 @@ impl LocalViewApp {
         cx.notify();
     }
 
+    fn record_search_history(&mut self, query: &str) {
+        let cleaned: String = query.trim().chars().take(120).collect();
+        if cleaned.is_empty() {
+            return;
+        }
+        self.settings
+            .search_history
+            .retain(|s| !s.eq_ignore_ascii_case(&cleaned));
+        self.settings.search_history.insert(0, cleaned);
+        self.settings.search_history.truncate(8);
+        self.save_settings();
+    }
+
+    fn clear_search_history(&mut self, cx: &mut Context<Self>) {
+        self.settings.search_history.clear();
+        self.save_settings();
+        cx.notify();
+    }
+
     /// True when the user picked "Original" as the default video quality.
     fn wants_original_quality(&self) -> bool {
         self.settings
@@ -3047,7 +3069,7 @@ impl LocalViewApp {
         // the removal; the queued rescan applies pending removals before
         // scanning the remaining folders.
         self.scan_generation = self.scan_generation.wrapping_add(1);
-        self.status_text = format!("Removing {} from libraryâ€¦", folder.display()).into();
+        self.status_text = format!("Removing {} from library…", folder.display()).into();
         self.status_is_error = false;
         if self.scanning {
             self.pending_rescan = true;
@@ -3461,7 +3483,7 @@ impl LocalViewApp {
         self.status_text = if self.settings.folders.is_empty() && pending_removals.is_empty() {
             "Add a folder to start browsing".into()
         } else {
-            "Scanning libraryâ€¦".into()
+            "Scanning library…".into()
         };
         self.status_is_error = false;
 
@@ -3557,7 +3579,7 @@ impl LocalViewApp {
                         );
                         if !unavailable.is_empty() {
                             msg.push_str(&format!(
-                                " Â· unavailable folder(s): {}",
+                                " · unavailable folder(s): {}",
                                 unavailable.join(", ")
                             ));
                         }
@@ -3666,7 +3688,7 @@ impl LocalViewApp {
         let auth_data = self.accounts[idx].auth_data.clone();
         self.accounts[idx].loading = true;
         self.accounts[idx].error = None;
-        self.set_status(format!("Loading {email}â€¦"), false, cx);
+        self.set_status(format!("Loading {email}…"), false, cx);
 
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -3845,7 +3867,7 @@ impl LocalViewApp {
             let cleaned = clean_oauth_token(&text);
             if cleaned.is_empty() {
                 modal.error =
-                    Some("Clipboard is empty â€” copy the oauth_token cookie value first".into());
+                    Some("Clipboard is empty — copy the oauth_token cookie value first".into());
             } else {
                 modal.token = cleaned;
                 modal.error = None;
@@ -4179,6 +4201,8 @@ impl LocalViewApp {
         let Some(wall_item) = self.items.get(item_index).cloned() else {
             return;
         };
+        let active_query = self.filter.query.clone();
+        self.record_search_history(&active_query);
         self.stream_generation += 1;
         self.close_viewer_only(cx);
 
@@ -4308,11 +4332,7 @@ impl LocalViewApp {
             v.wall_snapshot = Some(snapshot.clone());
             v.video_duration_ms = duration_ms;
             v.auto_height = auto_target;
-            v.video_error = Some(if prefer_original {
-                "Downloading original...".to_string()
-            } else {
-                "Preparing stream...".to_string()
-            });
+            v.video_error = Some("Preparing stream...".to_string());
             self.viewer = Some(v);
 
             // DASH streaming via the mobile API (quality chosen by the saved
@@ -4343,15 +4363,6 @@ impl LocalViewApp {
                                 Ok(manifest) => {
                                     let variants =
                                         dash_video_variants(&manifest).unwrap_or_default();
-                                    if prefer_original {
-                                        // Respect the explicit Original preference:
-                                        // skip any 1080p DASH preview and download
-                                        // the original directly.
-                                        return Ok(CloudVideoStart::OriginalOnly {
-                                            manifest: Some(manifest),
-                                            variants,
-                                        });
-                                    }
                                     let run_target = explicit_target.unwrap_or_else(|| {
                                         Self::pick_auto_height(&variants, auto_target)
                                     });
@@ -4369,6 +4380,7 @@ impl LocalViewApp {
                                                     url,
                                                     manifest,
                                                     variants,
+                                                    play_original: prefer_original,
                                                 });
                                             }
                                             Err(e) => {
@@ -4380,6 +4392,14 @@ impl LocalViewApp {
                                                 }
                                             }
                                         }
+                                    }
+                                    if prefer_original {
+                                        // No preview stream could be started:
+                                        // download and play the original directly.
+                                        return Ok(CloudVideoStart::OriginalOnly {
+                                            manifest: Some(manifest),
+                                            variants,
+                                        });
                                     }
                                     // The stream exists but could not be started:
                                     // report it instead of silently downloading a
@@ -4465,6 +4485,7 @@ impl LocalViewApp {
                             url,
                             manifest,
                             variants,
+                            play_original,
                         }) => {
                             let actual = proxy.video_quality().1;
                             match VideoSession::spawn_url(
@@ -4497,6 +4518,9 @@ impl LocalViewApp {
                                         "Playing stream".to_string()
                                     };
                                     app.set_viewer_toast(actual_label, cx);
+                                    if play_original {
+                                        app.play_original_quality(cx);
+                                    }
                                 }
                                 Err(err) => {
                                     if let Some(ref mut v) = app.viewer {
@@ -5494,6 +5518,8 @@ impl LocalViewApp {
         match key {
             "escape" => {
                 if !self.filter.query.is_empty() {
+                    let q = self.filter.query.clone();
+                    self.record_search_history(&q);
                     self.filter.query.clear();
                     changed = true;
                 } else {
@@ -5506,6 +5532,11 @@ impl LocalViewApp {
                 }
             }
             "enter" | "return" => {
+                if !self.filter.query.trim().is_empty() {
+                    let q = self.filter.query.clone();
+                    self.record_search_history(&q);
+                    self.after_filter_change(cx);
+                }
                 self.focus_handle.focus(window, cx);
             }
             "v" if ctrl => {
@@ -6613,7 +6644,7 @@ impl LocalViewApp {
             WallItem::Cloud { account, .. } => self.account_client(account),
             WallItem::Local(_) => None,
         };
-        self.status_text = format!("Downloading {name}â€¦").into();
+        self.status_text = format!("Downloading {name}…").into();
         self.status_is_error = false;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -6674,7 +6705,7 @@ impl LocalViewApp {
                 let client = self.account_client(&account);
                 let name = cloud_file_name(&item);
                 let dir = self.downloads_dir();
-                self.set_status(format!("Preparing file location for {name}â€¦"), false, cx);
+                self.set_status(format!("Preparing file location for {name}…"), false, cx);
                 cx.spawn(async move |this, cx| {
                     let result: Result<PathBuf, String> = cx
                         .background_spawn(async move {
@@ -6733,7 +6764,7 @@ impl LocalViewApp {
             return;
         }
         let n = targets.len();
-        self.set_status(format!("Choose a folder for {n} item(s)â€¦"), false, cx);
+        self.set_status(format!("Choose a folder for {n} item(s)…"), false, cx);
         cx.spawn(async move |this, cx| {
             let picked = cx.background_spawn(async { pick_folder() }).await;
             let _ = this.update(cx, |app, cx| match picked {
@@ -6865,7 +6896,7 @@ impl LocalViewApp {
         let title = item.name();
         let subtitle = match &item {
             WallItem::Local(_) => "On this device".to_string(),
-            WallItem::Cloud { account, .. } => format!("â˜ {account}"),
+            WallItem::Cloud { account, .. } => format!("☁ {account}"),
         };
         let win = window.viewport_size();
         let vw = f32::from(win.width);
@@ -6939,7 +6970,7 @@ impl LocalViewApp {
             .child(div().h(px(1.0)).bg(paint(pal().border)))
             // Open file location (Explorer select for local files; Downloads for cloud).
             .child(
-                row_style("ctx-open-location", "â–¸  Open file location".into(), false).on_click(
+                row_style("ctx-open-location", "▸  Open file location".into(), false).on_click(
                     cx.listener(move |app, _, _, cx| app.open_item_location(item_id, cx)),
                 ),
             )
@@ -6948,9 +6979,9 @@ impl LocalViewApp {
                 row_style(
                     "ctx-play",
                     if is_video {
-                        "â–¶  Play".to_string()
+                        "▶  Play".to_string()
                     } else {
-                        "â–£  Open".to_string()
+                        "▣  Open".to_string()
                     },
                     false,
                 )
@@ -6962,7 +6993,7 @@ impl LocalViewApp {
             )
             // Download a single copy to Downloads.
             .child(
-                row_style("ctx-download", "â¬‡  Download".into(), false).on_click(
+                row_style("ctx-download", "⬇  Download".into(), false).on_click(
                     cx.listener(move |app, _, _, cx| app.download_single_item(item_id, cx)),
                 ),
             )
@@ -6972,7 +7003,7 @@ impl LocalViewApp {
                     "ctx-select",
                     format!(
                         "{}  Select{}",
-                        if selected_now { "â˜‘" } else { "â˜" },
+                        if selected_now { "☑" } else { "☐" },
                         if selected_count > 0 {
                             format!(" ({selected_count})")
                         } else {
@@ -6987,10 +7018,7 @@ impl LocalViewApp {
             .child(
                 row_style(
                     "ctx-bulk",
-                    format!(
-                        "â‡©  Bulk download  {}",
-                        if bulk_open { "â–¾" } else { "â–¸" }
-                    ),
+                    format!("⇩  Bulk download  {}", if bulk_open { "▾" } else { "▸" }),
                     false,
                 )
                 .on_click(cx.listener(|app, _, _, cx| {
@@ -7318,7 +7346,7 @@ impl LocalViewApp {
                         }),
                     )
                     .on_key_down(cx.listener(Self::handle_search_key))
-                    .child(div().text_sm().text_color(paint(pal().muted)).child("âŒ•"))
+                    .child(div().text_sm().text_color(paint(pal().muted)).child("⌕"))
                     .when(query.is_empty(), |el| {
                         el.child(
                             div()
@@ -7326,7 +7354,7 @@ impl LocalViewApp {
                                 .text_sm()
                                 .text_color(paint(pal().muted))
                                 .child(if search_focused {
-                                    "Type to search names, places, captionsâ€¦"
+                                    "Type to search names, places, captions…"
                                 } else {
                                     "Search  ( / )"
                                 }),
@@ -7341,10 +7369,7 @@ impl LocalViewApp {
                                 .text_color(paint(pal().text))
                                 .whitespace_nowrap()
                                 .overflow_hidden()
-                                .child(format!(
-                                    "{query}{}",
-                                    if search_focused { "â–" } else { "" }
-                                )),
+                                .child(format!("{query}{}", if search_focused { "▏" } else { "" })),
                         )
                         .child(
                             div()
@@ -7356,8 +7381,10 @@ impl LocalViewApp {
                                 .text_xs()
                                 .text_color(paint(pal().muted))
                                 .cursor_pointer()
-                                .child("âœ•")
+                                .child("✕")
                                 .on_click(cx.listener(|app, _, window, cx| {
+                                    let q = app.filter.query.clone();
+                                    app.record_search_history(&q);
                                     app.filter.query.clear();
                                     app.search_focus.focus(window, cx);
                                     app.after_filter_change(cx);
@@ -7381,7 +7408,7 @@ impl LocalViewApp {
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
-                    .child(div().text_sm().text_color(paint(pal().muted)).child("âš™"))
+                    .child(div().text_sm().text_color(paint(pal().muted)).child("⚙"))
                     .child(
                         div()
                             .text_xs()
@@ -7403,7 +7430,7 @@ impl LocalViewApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(paint(0xffffff))
                         .cursor_pointer()
-                        .child("ï¼‹ Google Photos")
+                        .child("＋ Google Photos")
                         .on_click(
                             cx.listener(|app, _, window, cx| app.open_add_account(window, cx)),
                         ),
@@ -7432,7 +7459,7 @@ impl LocalViewApp {
                         .items_center()
                         .gap_2()
                         .cursor_pointer()
-                        .child(div().text_xs().text_color(paint(pal().accent)).child("â˜"))
+                        .child(div().text_xs().text_color(paint(pal().accent)).child("☁"))
                         .child(
                             div()
                                 .max_w(px(190.0))
@@ -7441,12 +7468,12 @@ impl LocalViewApp {
                                 .text_xs()
                                 .text_color(paint(pal().text))
                                 .child(if active_loading {
-                                    format!("{active_email} Â· syncingâ€¦")
+                                    format!("{active_email} · syncing…")
                                 } else {
                                     active_email.clone()
                                 }),
                         )
-                        .child(div().text_xs().text_color(paint(pal().muted)).child("â–¾"))
+                        .child(div().text_xs().text_color(paint(pal().muted)).child("▾"))
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.account_menu_open = !app.account_menu_open;
                             app.sort_menu_open = false;
@@ -7461,7 +7488,11 @@ impl LocalViewApp {
     // Rendering: toolbar
     // -----------------------------------------------------------------------
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_toolbar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let f = &self.filter;
         let extra = f.extra_filter_count();
         let count = self.items.len();
@@ -7470,6 +7501,69 @@ impl LocalViewApp {
         let view_open = self.view_menu_open;
         let view_glyph = self.view_mode.glyph();
         let view_label = self.view_mode.label();
+
+        if self.search_focus.is_focused(window)
+            && self.filter.query.trim().is_empty()
+            && !self.settings.search_history.is_empty()
+        {
+            let history = self.settings.search_history.clone();
+            let mut row = div()
+                .h(px(TOOLBAR_HEIGHT))
+                .flex_shrink_0()
+                .w_full()
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .bg(paint(pal().surface))
+                .border_b_1()
+                .border_color(paint(pal().border))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(paint(pal().muted))
+                        .child("RECENT SEARCHES"),
+                );
+            for (idx, term) in history.iter().take(7).enumerate() {
+                let term_click = term.clone();
+                row = row.child(
+                    div()
+                        .id(("search-history-item", idx))
+                        .px_2p5()
+                        .py_1()
+                        .rounded_md()
+                        .bg(paint(pal().surface_2))
+                        .border_1()
+                        .border_color(paint(pal().border))
+                        .hover(|s| s.bg(paint(pal().surface_3)))
+                        .text_xs()
+                        .text_color(paint(pal().text))
+                        .cursor_pointer()
+                        .child(term.clone())
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            app.filter.query = term_click.clone();
+                            app.record_search_history(&term_click);
+                            app.search_focus.focus(window, cx);
+                            app.after_filter_change(cx);
+                        })),
+                );
+            }
+            row = row.child(div().flex_1()).child(
+                div()
+                    .id("search-history-clear")
+                    .px_2p5()
+                    .py_1()
+                    .rounded_md()
+                    .hover(|s| s.bg(paint(pal().surface_3)))
+                    .text_xs()
+                    .text_color(paint(pal().muted))
+                    .cursor_pointer()
+                    .child("Clear history")
+                    .on_click(cx.listener(|app, _, _, cx| app.clear_search_history(cx))),
+            );
+            return row;
+        }
 
         div()
             .h(px(TOOLBAR_HEIGHT))
@@ -7484,14 +7578,14 @@ impl LocalViewApp {
             .border_color(paint(pal().border))
             .child(Self::toggle_chip(
                 "chip-fav",
-                "â˜… Favorites",
+                "★ Favorites",
                 f.favorites_only,
                 cx,
                 Self::toggle_favorites,
             ))
             .child(Self::toggle_chip(
                 "chip-videos",
-                "â–¶ Videos",
+                "▶ Videos",
                 f.kind == MediaFilter::Videos,
                 cx,
                 Self::toggle_videos,
@@ -7546,7 +7640,7 @@ impl LocalViewApp {
                         .text_color(paint(pal().accent_text))
                         .cursor_pointer()
                         .whitespace_nowrap()
-                        .child(format!("#{tag}  âœ•"))
+                        .child(format!("#{tag}  ✕"))
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.filter.tag_filter = None;
                             app.after_filter_change(cx);
@@ -7568,7 +7662,7 @@ impl LocalViewApp {
                         .text_color(paint(pal().accent_text))
                         .cursor_pointer()
                         .whitespace_nowrap()
-                        .child(format!("â–¸ {cat}  âœ•"))
+                        .child(format!("▸ {cat}  ✕"))
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.filter.category_filter = None;
                             app.after_filter_change(cx);
@@ -7592,7 +7686,7 @@ impl LocalViewApp {
                             .text_xs()
                             .text_color(paint(pal().accent_text))
                             .whitespace_nowrap()
-                            .child(format!("â–¦ Album Â· {title}")),
+                            .child(format!("▦ Album · {title}")),
                     )
                 },
             )
@@ -7656,7 +7750,7 @@ impl LocalViewApp {
                             .text_color(paint(pal().text))
                             .child(view_label),
                     )
-                    .child(div().text_xs().text_color(paint(pal().muted)).child("â–¾"))
+                    .child(div().text_xs().text_color(paint(pal().muted)).child("▾"))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.view_menu_open = !app.view_menu_open;
                         app.sort_menu_open = false;
@@ -7693,7 +7787,7 @@ impl LocalViewApp {
                             .text_color(paint(pal().text))
                             .child(sort_label),
                     )
-                    .child(div().text_xs().text_color(paint(pal().muted)).child("â–¾"))
+                    .child(div().text_xs().text_color(paint(pal().muted)).child("▾"))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.sort_menu_open = !app.sort_menu_open;
                         app.account_menu_open = false;
@@ -7737,7 +7831,7 @@ impl LocalViewApp {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(paint(pal().muted))
-                    .child(format!("{} {title}", if collapsed { "â–¸" } else { "â–¾" })),
+                    .child(format!("{} {title}", if collapsed { "▸" } else { "▾" })),
             )
             .child(
                 div()
@@ -8031,7 +8125,7 @@ impl LocalViewApp {
                                                     }))
                                                     .whitespace_nowrap()
                                                     .overflow_hidden()
-                                                    .child(format!("â–¸ {name}")),
+                                                    .child(format!("▸ {name}")),
                                             )
                                             .child(
                                                 div()
@@ -8174,12 +8268,12 @@ impl LocalViewApp {
                         .map(|c| c.to_uppercase().collect())
                         .unwrap_or_else(|| "G".to_string());
                     let status_line = if loading {
-                        "Syncingâ€¦".to_string()
+                        "Syncing…".to_string()
                     } else if let Some(ref err) = error {
                         if err.contains("decrypt") {
                             "Re-add credentials in Settings".to_string()
                         } else {
-                            "Error Â· click to retry".to_string()
+                            "Error · click to retry".to_string()
                         }
                     } else if loaded {
                         format!("{count} items")
@@ -8272,7 +8366,7 @@ impl LocalViewApp {
                     .text_xs()
                     .text_color(paint(pal().accent))
                     .cursor_pointer()
-                    .child("ï¼‹ Add Google Account")
+                    .child("＋ Add Google Account")
                     .on_click(cx.listener(|app, _, window, cx| app.open_add_account(window, cx))),
             )
             .when_some(album_account, |el, acc_email| {
@@ -8293,7 +8387,7 @@ impl LocalViewApp {
                                 .text_xs()
                                 .text_color(paint(pal().muted))
                                 .child(if albums_loading {
-                                    "Loading albumsâ€¦"
+                                    "Loading albums…"
                                 } else {
                                     "No albums"
                                 }),
@@ -8349,7 +8443,7 @@ impl LocalViewApp {
                                         } else {
                                             pal().muted
                                         }))
-                                        .child("â–¦"),
+                                        .child("▦"),
                                 )
                                 .child(
                                     div()
@@ -8453,22 +8547,22 @@ impl LocalViewApp {
             });
 
         let empty_msg = if let Some((true, _)) = loading_msg {
-            "Loading Google Photos libraryâ€¦".to_string()
+            "Loading Google Photos library…".to_string()
         } else if let Some((false, Some(err))) = loading_msg {
             format!("Could not load this account: {err}")
         } else if let ViewScope::Album { title, .. } = &self.filter.scope {
             if self.filter.query.trim().is_empty() {
-                format!("No items in â€œ{title}â€.")
+                format!("No items in “{title}”.")
             } else {
                 format!(
-                    "No items in â€œ{title}â€ match â€œ{}â€.",
+                    "No items in “{title}” match “{}”.",
                     self.filter.query.trim()
                 )
             }
         } else if !self.filter.query.trim().is_empty() {
-            format!("No items match â€œ{}â€.", self.filter.query.trim())
+            format!("No items match “{}”.", self.filter.query.trim())
         } else if self.filter.favorites_only {
-            "No favorites here yet. Open a Google Photos item and press â˜….".to_string()
+            "No favorites here yet. Open a Google Photos item and press ★.".to_string()
         } else if self.filter.archived_only {
             "No archived items here.".to_string()
         } else if self.filter.shared_only {
@@ -8480,7 +8574,7 @@ impl LocalViewApp {
         } else if let Some(tag) = &self.filter.tag_filter {
             format!("No items tagged #{tag} in this view.")
         } else if let Some(cat) = &self.filter.category_filter {
-            format!("No items in category â€œ{cat}â€ in this view.")
+            format!("No items in category “{cat}” in this view.")
         } else {
             match self.filter.kind {
                 MediaFilter::Videos => "No videos match the current view.".to_string(),
@@ -8698,9 +8792,9 @@ impl LocalViewApp {
 
             if is_video {
                 let badge = if duration > 0 {
-                    format!("â–¶ {}", format_duration(duration))
+                    format!("▶ {}", format_duration(duration))
                 } else {
-                    "â–¶".to_string()
+                    "▶".to_string()
                 };
                 tile_el = tile_el.child(
                     div()
@@ -8732,7 +8826,7 @@ impl LocalViewApp {
                         .justify_center()
                         .text_xs()
                         .text_color(paint(pal().cloud_fg))
-                        .child("â˜"),
+                        .child("☁"),
                 );
             }
 
@@ -8748,7 +8842,7 @@ impl LocalViewApp {
                         .bg(rgba(pal().badge_bg))
                         .text_xs()
                         .text_color(paint(pal().gold))
-                        .child("â˜…"),
+                        .child("★"),
                 );
             }
 
@@ -8799,11 +8893,11 @@ impl LocalViewApp {
                 let name = wall_item.name();
                 let size = format_bytes(wall_item.size_bytes());
                 let sub = if is_video && duration > 0 {
-                    format!("{} Â· {size}", format_duration(duration))
+                    format!("{} · {size}", format_duration(duration))
                 } else if is_video {
-                    format!("Video Â· {size}")
+                    format!("Video · {size}")
                 } else {
-                    format!("Photo Â· {size}")
+                    format!("Photo · {size}")
                 };
                 let thumb_img = match self.thumbs.get(&item_id) {
                     Some(ThumbState::Ready(img)) => Some(img.clone()),
@@ -8834,9 +8928,9 @@ impl LocalViewApp {
                 }
                 if is_video {
                     let badge = if duration > 0 {
-                        format!("â–¶ {}", format_duration(duration))
+                        format!("▶ {}", format_duration(duration))
                     } else {
-                        "â–¶".to_string()
+                        "▶".to_string()
                     };
                     thumb = thumb.child(
                         div()
@@ -8867,7 +8961,7 @@ impl LocalViewApp {
                             .justify_center()
                             .text_xs()
                             .text_color(paint(pal().cloud_fg))
-                            .child("â˜"),
+                            .child("☁"),
                     );
                 }
                 if is_favorite {
@@ -8882,7 +8976,7 @@ impl LocalViewApp {
                             .bg(rgba(pal().badge_bg))
                             .text_xs()
                             .text_color(paint(pal().gold))
-                            .child("â˜…"),
+                            .child("★"),
                     );
                 }
 
@@ -9057,12 +9151,7 @@ impl LocalViewApp {
                         )
                     })
                     .when(is_cloud, |el| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .text_color(paint(pal().cloud_fg))
-                                .child("â˜"),
-                        )
+                        el.child(div().text_xs().text_color(paint(pal().cloud_fg)).child("☁"))
                     })
                     .child(
                         div()
@@ -9104,23 +9193,23 @@ impl LocalViewApp {
         let last = (((scroll_y + rows_view_h) / row_h).ceil() as usize).min(n - 1);
 
         let name_arrow = match self.filter.sort {
-            SortMode::NameAsc => "â–²",
-            SortMode::NameDesc => "â–¼",
+            SortMode::NameAsc => "▲",
+            SortMode::NameDesc => "▼",
             _ => "",
         };
         let date_arrow = match self.filter.sort {
-            SortMode::Newest => "â–¼",
-            SortMode::Oldest => "â–²",
+            SortMode::Newest => "▼",
+            SortMode::Oldest => "▲",
             _ => "",
         };
         let size_arrow = match self.filter.sort {
-            SortMode::Largest => "â–¼",
-            SortMode::Smallest => "â–²",
+            SortMode::Largest => "▼",
+            SortMode::Smallest => "▲",
             _ => "",
         };
         let res_arrow = match self.filter.sort {
-            SortMode::ResolutionDesc => "â–¼",
-            SortMode::ResolutionAsc => "â–²",
+            SortMode::ResolutionDesc => "▼",
+            SortMode::ResolutionAsc => "▲",
             _ => "",
         };
 
@@ -9236,19 +9325,19 @@ impl LocalViewApp {
             let resolution_label = {
                 let (w, h) = wall_item.width_height();
                 if w > 0 && h > 0 {
-                    format!("{w}Ã—{h}")
+                    format!("{w}×{h}")
                 } else {
-                    "â€”".to_string()
+                    "—".to_string()
                 }
             };
             let type_label = if is_video {
                 match cloud.and_then(|g| g.extension()) {
-                    Some(ext) => format!("Video Â· {}", ext.to_uppercase()),
+                    Some(ext) => format!("Video · {}", ext.to_uppercase()),
                     None => "Video".to_string(),
                 }
             } else {
                 match cloud.and_then(|g| g.extension()) {
-                    Some(ext) => format!("Photo Â· {}", ext.to_uppercase()),
+                    Some(ext) => format!("Photo · {}", ext.to_uppercase()),
                     None => "Photo".to_string(),
                 }
             };
@@ -9429,12 +9518,12 @@ impl LocalViewApp {
             let duration = wall_item.duration_ms();
             let kind = if is_video { "Video" } else { "Photo" };
             let account = wall_item.cloud_account().map(str::to_string);
-            let mut meta = format!("{kind} Â· {date} Â· {size}");
+            let mut meta = format!("{kind} · {date} · {size}");
             if is_video && duration > 0 {
-                meta = format!("{kind} {} Â· {date} Â· {size}", format_duration(duration));
+                meta = format!("{kind} {} · {date} · {size}", format_duration(duration));
             }
             if let Some(acc) = &account {
-                meta = format!("{meta} Â· â˜ {acc}");
+                meta = format!("{meta} · ☁ {acc}");
             }
             let thumb_img = match self.thumbs.get(&item_id) {
                 Some(ThumbState::Ready(img)) => Some(img.clone()),
@@ -9458,9 +9547,9 @@ impl LocalViewApp {
             }
             if is_video {
                 let badge = if duration > 0 {
-                    format!("â–¶ {}", format_duration(duration))
+                    format!("▶ {}", format_duration(duration))
                 } else {
-                    "â–¶".to_string()
+                    "▶".to_string()
                 };
                 thumb = thumb.child(
                     div()
@@ -9559,7 +9648,7 @@ impl LocalViewApp {
                                         .whitespace_nowrap()
                                         .overflow_hidden()
                                         .text_ellipsis()
-                                        .child(format!("Place Â· {loc}")),
+                                        .child(format!("Place · {loc}")),
                                 )
                             })
                             .child(
@@ -9578,7 +9667,7 @@ impl LocalViewApp {
                                 .px_2()
                                 .text_sm()
                                 .text_color(paint(pal().gold))
-                                .child("â˜…"),
+                                .child("★"),
                         )
                     })
                     .when(is_cloud && !is_favorite, |el| {
@@ -9587,7 +9676,7 @@ impl LocalViewApp {
                                 .px_2()
                                 .text_sm()
                                 .text_color(paint(pal().cloud_fg))
-                                .child("â˜"),
+                                .child("☁"),
                         )
                     }),
             );
@@ -9643,13 +9732,9 @@ impl LocalViewApp {
                     .text_xs()
                     .text_color(paint(pal().muted))
                     .child(format!(
-                        "{} local Â· {cloud_n} cloud{}",
+                        "{} local · {cloud_n} cloud{}",
                         self.local_items.len(),
-                        if active_loading {
-                            " Â· syncingâ€¦"
-                        } else {
-                            ""
-                        }
+                        if active_loading { " · syncing…" } else { "" }
                     )),
             )
     }
@@ -9751,7 +9836,7 @@ impl LocalViewApp {
                                 } else {
                                     pal().muted
                                 }))
-                                .child(if selected { "â—" } else { "" }),
+                                .child(if selected { "●" } else { "" }),
                         )
                         .child(
                             div()
@@ -9813,7 +9898,7 @@ impl LocalViewApp {
                         }))
                         .child(mode.label())
                         .when(selected, |el| {
-                            el.child(div().text_color(paint(pal().accent)).child("âœ“"))
+                            el.child(div().text_color(paint(pal().accent)).child("✓"))
                         })
                         .on_click(cx.listener(move |app, _, _, cx| app.set_sort(mode, cx)))
                 })),
@@ -9869,12 +9954,12 @@ impl LocalViewApp {
                         let email_for_click = email.clone();
                         let display_name = account_display_name(&email).to_string();
                         let sub = if loading {
-                            "Syncingâ€¦".to_string()
+                            "Syncing…".to_string()
                         } else if let Some(ref err) = error {
                             if err.contains("decrypt") {
                                 "Re-add credentials in Settings".to_string()
                             } else {
-                                "Error Â· click to retry".to_string()
+                                "Error · click to retry".to_string()
                             }
                         } else {
                             format!("{count} items")
@@ -9927,9 +10012,7 @@ impl LocalViewApp {
                                     ),
                             )
                             .when(is_active, |el| {
-                                el.child(
-                                    div().text_xs().text_color(paint(pal().accent)).child("âœ“"),
-                                )
+                                el.child(div().text_xs().text_color(paint(pal().accent)).child("✓"))
                             })
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.switch_account(&email_for_click, cx)
@@ -9947,7 +10030,7 @@ impl LocalViewApp {
                         .text_xs()
                         .text_color(paint(pal().accent))
                         .cursor_pointer()
-                        .child("ï¼‹ Add Google Accountâ€¦")
+                        .child("＋ Add Google Account…")
                         .on_click(
                             cx.listener(|app, _, window, cx| app.open_add_account(window, cx)),
                         ),
@@ -9962,7 +10045,7 @@ impl LocalViewApp {
                         .text_xs()
                         .text_color(paint(pal().text))
                         .cursor_pointer()
-                        .child("â†» Refresh current account")
+                        .child("↻ Refresh current account")
                         .on_click(cx.listener(|app, _, _, cx| app.refresh_active_account(cx))),
                 ),
         )
@@ -10011,9 +10094,9 @@ impl LocalViewApp {
             let desc = match m {
                 ThemeMode::System => {
                     if self.system_dark {
-                        "Following system Â· currently Dark"
+                        "Following system · currently Dark"
                     } else {
-                        "Following system Â· currently Light"
+                        "Following system · currently Light"
                     }
                 }
                 ThemeMode::Light => "Always use the light palette",
@@ -10060,7 +10143,7 @@ impl LocalViewApp {
                                 .child(m.label()),
                         )
                         .when(active, |el| {
-                            el.child(div().text_xs().text_color(paint(pal().accent)).child("â—"))
+                            el.child(div().text_xs().text_color(paint(pal().accent)).child("●"))
                         }),
                 )
                 .child(div().text_xs().text_color(paint(pal().muted)).child(desc))
@@ -10196,29 +10279,29 @@ impl LocalViewApp {
             .into_any_element()
     }
 
-    /// Settings â†’ Appearance â†’ Background image: Bing's daily photo or a
+    /// Settings → Appearance → Background image: Bing's daily photo or a
     /// custom image URL, fetched on demand and cached in the app data folder.
     fn render_settings_background(&self, cx: &mut Context<Self>) -> AnyElement {
         let source = self.settings.background_url.trim().to_string();
         let source_label = if source.is_empty() {
             "Solid theme background".to_string()
         } else if source.eq_ignore_ascii_case("bing-daily") {
-            "Bing Daily Photo (1920Ã—1080)".to_string()
+            "Bing Daily Photo (1920×1080)".to_string()
         } else {
             source.clone()
         };
         let status_line = if self.background_loading {
-            ("Fetching background imageâ€¦".to_string(), pal().muted)
+            ("Fetching background image…".to_string(), pal().muted)
         } else if let Some(err) = &self.background_error {
             (format!("Could not load background: {err}"), pal().danger)
         } else if self.background_image.is_some() {
             (
-                "Background active â€” cached locally".to_string(),
+                "Background active — cached locally".to_string(),
                 pal().muted,
             )
         } else if source.is_empty() {
             (
-                "No image â€” the library uses the flat theme colour".to_string(),
+                "No image — the library uses the flat theme colour".to_string(),
                 pal().muted,
             )
         } else {
@@ -10335,10 +10418,10 @@ impl LocalViewApp {
                                 el.child(
                                     div()
                                         .text_color(paint(pal().muted))
-                                        .child("or paste an image URL (https://â€¦)"),
+                                        .child("or paste an image URL (https://…)"),
                                 )
                             })
-                            .when(!draft.is_empty(), |el| el.child(format!("{draft}â–"))),
+                            .when(!draft.is_empty(), |el| el.child(format!("{draft}▏"))),
                     )
                     .child(
                         div()
@@ -10450,8 +10533,6 @@ impl LocalViewApp {
                 "Playback",
                 "Default quality for Google Photos videos. Streams use on-demand DASH; Original downloads and plays the full-resolution file (temporary files are cleaned up automatically). You can also switch quality any time from the player controls.",
             ))
-            .child(Self::settings_section_label("DEFAULT VIDEO QUALITY"))
-            .child(list)
             .child(Self::settings_section_label("VIDEO ACCELERATION"))
             .child({
                 let gpu_on = self.settings.video_gpu_acceleration;
@@ -10532,6 +10613,8 @@ impl LocalViewApp {
                         app.set_gpu_video_pref(next, cx);
                     }))
             })
+            .child(Self::settings_section_label("DEFAULT VIDEO QUALITY"))
+            .child(list)
             .child(
                 div()
                     .px_4()
@@ -10547,7 +10630,7 @@ impl LocalViewApp {
             .into_any_element()
     }
 
-    /// Settings â†’ Storage: choose custom folders for temporary files (stream
+    /// Settings → Storage: choose custom folders for temporary files (stream
     /// buffers + originals) and for saved downloads, and clean stale temp files.
     fn render_settings_storage(&self, cx: &mut Context<Self>) -> AnyElement {
         let temp_now = &self.cached_temp_dir;
@@ -10617,7 +10700,7 @@ impl LocalViewApp {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(paint(0xffffff))
                                     .cursor_pointer()
-                                    .child("Change Folderâ€¦")
+                                    .child("Change Folder…")
                                     .on_click(cx.listener(|app, _, _, cx| app.pick_temp_dir(cx))),
                             )
                             .child(
@@ -10672,7 +10755,7 @@ impl LocalViewApp {
                         div()
                             .text_xs()
                             .text_color(paint(pal().muted))
-                            .child("Used by â€œSave to Downloadsâ€ and â€œSave selectedâ€. Leave empty to use your system Downloads folder."),
+                            .child("Used by “Save to Downloads” and “Save selected”. Leave empty to use your system Downloads folder."),
                     )
                     .child(
                         div()
@@ -10710,7 +10793,7 @@ impl LocalViewApp {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(paint(0xffffff))
                                     .cursor_pointer()
-                                    .child("Change Folderâ€¦")
+                                    .child("Change Folder…")
                                     .on_click(cx.listener(|app, _, _, cx| {
                                         app.pick_downloads_dir(cx)
                                     })),
@@ -10769,7 +10852,7 @@ impl LocalViewApp {
                     div()
                         .text_sm()
                         .text_color(paint(pal().accent_light))
-                        .child("â–¤"),
+                        .child("▤"),
                 )
                 .child(
                     div()
@@ -10823,7 +10906,7 @@ impl LocalViewApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(paint(0xffffff))
                             .cursor_pointer()
-                            .child("ï¼‹ Add Folder")
+                            .child("＋ Add Folder")
                             .on_click(cx.listener(|app, _, _, cx| app.add_folder(cx))),
                     ),
             )
@@ -10886,13 +10969,72 @@ impl LocalViewApp {
                             .text_color(paint(pal().text))
                             .cursor_pointer()
                             .child(if self.scanning {
-                                "Scanningâ€¦".to_string()
+                                "Scanning…".to_string()
                             } else {
-                                "â†» Rescan library".to_string()
+                                "↻ Rescan library".to_string()
                             })
                             .on_click(cx.listener(|app, _, _, cx| app.load_library_and_rescan(cx))),
                     ),
             )
+            .child(Self::settings_section_label("SEARCH HISTORY"))
+            .child({
+                let history_count = self.settings.search_history.len();
+                div()
+                    .px_4()
+                    .py_3()
+                    .rounded_lg()
+                    .bg(paint(pal().surface_2))
+                    .border_1()
+                    .border_color(paint(pal().border))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(paint(pal().text))
+                                    .child(if history_count == 0 {
+                                        "No previous searches saved".to_string()
+                                    } else {
+                                        format!(
+                                            "{history_count} previous search{} saved",
+                                            if history_count == 1 { "" } else { "es" }
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(paint(pal().muted))
+                                    .child("Recent searches appear below the search box when it is focused and empty."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("settings-clear-search-history")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .bg(paint(pal().surface_3))
+                            .hover(|s| s.bg(paint(pal().danger_dim)))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(paint(if history_count == 0 {
+                                pal().muted
+                            } else {
+                                pal().text
+                            }))
+                            .cursor_pointer()
+                            .child("Clear search history")
+                            .on_click(cx.listener(|app, _, _, cx| app.clear_search_history(cx))),
+                    )
+            })
             .into_any_element()
     }
 
@@ -10922,12 +11064,12 @@ impl LocalViewApp {
                 .map(|c| c.to_uppercase().collect())
                 .unwrap_or_else(|| "G".to_string());
             let status_line = if loading {
-                "Syncingâ€¦".to_string()
+                "Syncing…".to_string()
             } else if let Some(ref err) = error {
                 if err.contains("decrypt") {
-                    "Credentials unavailable â€” remove and re-add this account".to_string()
+                    "Credentials unavailable — remove and re-add this account".to_string()
                 } else {
-                    "Error loading Â· refresh to retry".to_string()
+                    "Error loading · refresh to retry".to_string()
                 }
             } else if loaded {
                 format!("{count} items")
@@ -11041,7 +11183,7 @@ impl LocalViewApp {
                         .text_xs()
                         .text_color(paint(pal().text))
                         .cursor_pointer()
-                        .child("â†» Refresh")
+                        .child("↻ Refresh")
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.refresh_account_by_email(&e_refresh, cx)
                         })),
@@ -11091,7 +11233,7 @@ impl LocalViewApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(paint(0xffffff))
                             .cursor_pointer()
-                            .child("ï¼‹ Add Google Account")
+                            .child("＋ Add Google Account")
                             .on_click(cx.listener(|app, _, window, cx| {
                                 app.close_settings(cx);
                                 app.open_add_account(window, cx);
@@ -11120,7 +11262,7 @@ impl LocalViewApp {
                             div()
                                 .text_xs()
                                 .text_color(paint(pal().muted))
-                                .child("Use â€œAdd Google Accountâ€ above to sign in with the gotohp Embedded Setup flow."),
+                                .child("Use “Add Google Account” above to sign in with the gotohp Embedded Setup flow."),
                         ),
                 )
             })
@@ -11233,23 +11375,6 @@ impl LocalViewApp {
                     })),
             );
         }
-        rail = rail.child(div().flex_1()).child(
-            div()
-                .id("settings-close")
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .bg(paint(pal().surface))
-                .border_1()
-                .border_color(paint(pal().border))
-                .hover(|s| s.bg(paint(pal().surface_3)))
-                .text_xs()
-                .text_color(paint(pal().text))
-                .cursor_pointer()
-                .child("Close  (Esc)")
-                .on_click(cx.listener(|app, _, _, cx| app.close_settings(cx))),
-        );
-
         let content = match tab {
             SettingsTab::Appearance => self.render_settings_appearance(cx),
             SettingsTab::Playback => self.render_settings_playback(cx),
@@ -11288,14 +11413,54 @@ impl LocalViewApp {
                         .child(rail)
                         .child(
                             div()
-                                .id("settings-content")
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
-                                .overflow_y_scroll()
-                                .p_6()
+                                .flex()
+                                .flex_col()
                                 .bg(paint(pal().surface))
-                                .child(content),
+                                .child(
+                                    div()
+                                        .h(px(48.0))
+                                        .flex_shrink_0()
+                                        .px_6()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .border_b_1()
+                                        .border_color(paint(pal().border))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(paint(pal().muted))
+                                                .child(tab.label()),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("settings-close")
+                                                .px_2p5()
+                                                .py_1()
+                                                .rounded_md()
+                                                .hover(|s| s.bg(paint(pal().surface_3)))
+                                                .text_xs()
+                                                .text_color(paint(pal().text))
+                                                .cursor_pointer()
+                                                .child("Close (Esc)")
+                                                .on_click(cx.listener(|app, _, _, cx| {
+                                                    app.close_settings(cx)
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("settings-content")
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scroll()
+                                        .p_6()
+                                        .child(content),
+                                ),
                         ),
                 ),
         )
@@ -11357,7 +11522,7 @@ impl LocalViewApp {
         let busy = modal.busy;
         let error = modal.error.clone();
         let token_len = modal.token.chars().count();
-        let masked: String = "â€¢".repeat(token_len.min(48));
+        let masked: String = "•".repeat(token_len.min(48));
         let token_empty = token_len == 0;
         let can_submit = !busy && !token_empty;
 
@@ -11393,7 +11558,7 @@ impl LocalViewApp {
                             .items_center()
                             .gap_2()
                             .child("Open Google sign-in page")
-                            .child("â†—")
+                            .child("↗")
                             .on_click(cx.listener(|_, _, _, _| {
                                 Self::open_embedded_setup();
                             })),
@@ -11418,7 +11583,7 @@ impl LocalViewApp {
         for (i, c) in crumbs.iter().enumerate() {
             if i > 0 {
                 crumb_row =
-                    crumb_row.child(div().text_xs().text_color(paint(pal().subtle)).child("â€º"));
+                    crumb_row.child(div().text_xs().text_color(paint(pal().subtle)).child("›"));
             }
             let is_last = i == crumbs.len() - 1;
             crumb_row = crumb_row.child(
@@ -11496,9 +11661,9 @@ impl LocalViewApp {
                         .text_sm()
                         .text_color(paint(pal().muted))
                         .child(if busy {
-                            "Exchanging token with Googleâ€¦"
+                            "Exchanging token with Google…"
                         } else {
-                            "Click here, then Ctrl+V â€” or use the Paste button"
+                            "Click here, then Ctrl+V — or use the Paste button"
                         }),
                 )
             })
@@ -11588,7 +11753,7 @@ impl LocalViewApp {
                 div()
                     .text_xs()
                     .text_color(paint(pal().hint))
-                    .child("Press Enter to add Â· Esc to cancel"),
+                    .child("Press Enter to add · Esc to cancel"),
             )
             .into_any_element();
 
@@ -11605,7 +11770,7 @@ impl LocalViewApp {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().text_lg().text_color(paint(pal().accent)).child("â—Œ"))
+                    .child(div().text_lg().text_color(paint(pal().accent)).child("◌"))
                     .child(
                         div()
                             .flex()
@@ -11616,7 +11781,7 @@ impl LocalViewApp {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(paint(pal().accent_text))
-                                    .child("Signing in with Googleâ€¦"),
+                                    .child("Signing in with Google…"),
                             )
                             .child(
                                 div()
@@ -11639,7 +11804,7 @@ impl LocalViewApp {
                     .flex()
                     .items_start()
                     .gap_3()
-                    .child(div().text_sm().text_color(paint(pal().danger)).child("âš "))
+                    .child(div().text_sm().text_color(paint(pal().danger)).child("⚠"))
                     .child(
                         div()
                             .flex()
@@ -11753,7 +11918,7 @@ impl LocalViewApp {
                                         .text_xs()
                                         .text_color(paint(pal().muted))
                                         .cursor_pointer()
-                                        .child("âœ•")
+                                        .child("✕")
                                         .on_click(cx.listener(|app, _, window, cx| {
                                             if !app.add_account.as_ref().is_some_and(|m| m.busy) {
                                                 app.close_add_account(window, cx);
@@ -11810,7 +11975,7 @@ impl LocalViewApp {
                                         .items_center()
                                         .gap_2()
                                         .min_w_0()
-                                        .child(div().text_xs().text_color(paint(pal().muted)).child("ðŸ”’"))
+                                        .child(div().text_xs().text_color(paint(pal().muted)).child("🔒"))
                                         .child(
                                             div()
                                                 .text_xs()
@@ -11869,7 +12034,7 @@ impl LocalViewApp {
                                                 }))
                                                 .cursor_pointer()
                                                 .child(if busy {
-                                                    "Signing inâ€¦"
+                                                    "Signing in…"
                                                 } else {
                                                     "Add Account"
                                                 })
@@ -11994,7 +12159,7 @@ impl LocalViewApp {
                                     .text_xs()
                                     .text_color(paint(pal().accent))
                                     .cursor_pointer()
-                                    .child("âœŽ Edit")
+                                    .child("✎ Edit")
                                     .on_click(cx.listener(|app, _, window, cx| {
                                         app.start_edit_labels(LabelKind::Category, window, cx)
                                     })),
@@ -12090,7 +12255,7 @@ impl LocalViewApp {
                                             .child("Type a category, then press Enter"),
                                     )
                                 })
-                                .when(!draft.is_empty(), |el2| el2.child(format!("{draft}â–"))),
+                                .when(!draft.is_empty(), |el2| el2.child(format!("{draft}▏"))),
                         )
                         .child(
                             div()
@@ -12158,7 +12323,7 @@ impl LocalViewApp {
                                 .text_xs()
                                 .text_color(paint(pal().accent))
                                 .cursor_pointer()
-                                .child("âœŽ Edit")
+                                .child("✎ Edit")
                                 .on_click(cx.listener(|app, _, window, cx| {
                                     app.start_edit_labels(LabelKind::Tags, window, cx)
                                 })),
@@ -12191,7 +12356,7 @@ impl LocalViewApp {
                                 .text_xs()
                                 .text_color(paint(pal().text))
                                 .cursor_pointer()
-                                .child(format!("#{tag} Ã—"))
+                                .child(format!("#{tag} ×"))
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     let remaining: Vec<String> = all_tags
                                         .iter()
@@ -12235,12 +12400,10 @@ impl LocalViewApp {
                                         el2.child(
                                             div()
                                                 .text_color(paint(pal().muted))
-                                                .child("tag1, tag2, â€¦ then Enter"),
+                                                .child("tag1, tag2, … then Enter"),
                                         )
                                     })
-                                    .when(!draft.is_empty(), |el2| {
-                                        el2.child(format!("{draft}â–"))
-                                    }),
+                                    .when(!draft.is_empty(), |el2| el2.child(format!("{draft}▏"))),
                             )
                             .child(
                                 div()
@@ -12329,7 +12492,7 @@ impl LocalViewApp {
             .child(tags_block)
             .child(
                 div().text_xs().text_color(paint(pal().hint)).child(
-                    "Auto: resolution + repeated filename words Â· custom tags saved locally",
+                    "Auto: resolution + repeated filename words · custom tags saved locally",
                 ),
             )
             .into_any_element()
@@ -12350,18 +12513,18 @@ impl LocalViewApp {
                 parts.push(ext.to_uppercase());
             }
             if g.width > 0 && g.height > 0 {
-                parts.push(format!("{} Ã— {}", g.width, g.height));
+                parts.push(format!("{} × {}", g.width, g.height));
             }
             if g.is_video
                 && let Some(dur) = g.video_duration_ms.filter(|d| *d > 0)
             {
                 parts.push(format_duration(dur));
             }
-            parts.join(" Â· ")
+            parts.join(" · ")
         };
         let mut badges: Vec<(&'static str, u32)> = Vec::new();
         if g.is_favorite {
-            badges.push(("â˜… Favorite", pal().gold));
+            badges.push(("★ Favorite", pal().gold));
         }
         if g.is_archived {
             badges.push(("Archived", pal().muted));
@@ -12420,7 +12583,7 @@ impl LocalViewApp {
                             .text_xs()
                             .text_color(paint(pal().muted))
                             .cursor_pointer()
-                            .child("âœ•")
+                            .child("✕")
                             .on_click(cx.listener(|app, _, _, cx| app.toggle_info(cx))),
                     ),
             )
@@ -12441,7 +12604,7 @@ impl LocalViewApp {
                         div()
                             .text_xs()
                             .text_color(paint(pal().muted))
-                            .child(format!("â˜ {account}")),
+                            .child(format!("☁ {account}")),
                     ),
             )
             .when(!badges.is_empty(), |el| {
@@ -12480,9 +12643,9 @@ impl LocalViewApp {
                                     .child(Self::panel_button(
                                         "det-fav",
                                         if g.is_favorite {
-                                            "â˜… Unfavorite"
+                                            "★ Unfavorite"
                                         } else {
-                                            "â˜† Favorite"
+                                            "☆ Favorite"
                                         },
                                         if g.is_favorite { pal().gold_dim } else { pal().surface_2 },
                                         if g.is_favorite { pal().gold_dim_hover } else { pal().surface_3 },
@@ -12514,7 +12677,7 @@ impl LocalViewApp {
                                     .flex_1()
                                     .child(Self::panel_button(
                                         "det-save",
-                                        "â¬‡ Save to Downloads",
+                                        "⬇ Save to Downloads",
                                         pal().surface_2,
                                         pal().surface_3,
                                         pal().text,
@@ -12573,7 +12736,7 @@ impl LocalViewApp {
                                         .text_xs()
                                         .text_color(paint(pal().accent))
                                         .cursor_pointer()
-                                        .child("âœŽ Edit")
+                                        .child("✎ Edit")
                                         .on_click(cx.listener(|app, _, window, cx| {
                                             app.start_edit_caption(window, cx)
                                         })),
@@ -12628,7 +12791,7 @@ impl LocalViewApp {
                                     )
                                 })
                                 .when(!draft.is_empty(), |el2| {
-                                    el2.child(format!("{draft}â–"))
+                                    el2.child(format!("{draft}▏"))
                                 }),
                         )
                         .child(
@@ -12789,7 +12952,7 @@ impl LocalViewApp {
                 .child(detail_row(
                     "DETAILS",
                     format!(
-                        "{} Â· {}",
+                        "{} · {}",
                         if m.kind == MediaKind::Video {
                             "Video"
                         } else {
@@ -14025,7 +14188,7 @@ impl Render for LocalViewApp {
             self.viewer_fullscreen = false;
         }
         let topbar = self.render_topbar(window, cx);
-        let toolbar = self.render_toolbar(cx);
+        let toolbar = self.render_toolbar(window, cx);
         let sidebar = self.render_sidebar(cx);
         let wall = self.render_wall(window, cx);
         let status_bar = self.render_status_bar(cx);
@@ -14413,7 +14576,7 @@ mod tests {
         assert_eq!(format_duration(0), "0:00");
         assert_eq!(format_duration(65_000), "1:05");
         assert_eq!(format_duration(3_725_000), "1:02:05");
-        assert_eq!(format_bytes(0), "â€”");
+        assert_eq!(format_bytes(0), "—");
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(1_500_000), "1.5 MB");
         assert_eq!(format_bytes(2_000_000_000), "2.00 GB");
