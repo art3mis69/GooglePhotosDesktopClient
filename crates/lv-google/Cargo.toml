@@ -11,7 +11,7 @@ serde.workspace = true
 serde_json.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json", "gzip", "cookies"] }
 ureq = { version = "3", features = ["gzip"] }
-scraper = "0.21"
+scraper = "0.29"
 bytes = "1"
 url = "2"
 getrandom = "0.4"
