@@ -5,7 +5,9 @@ use lv_google::GphotosClient;
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    let cred = args.next().expect("usage: dump_manifest <auth> <needle> <out>");
+    let cred = args
+        .next()
+        .expect("usage: dump_manifest <auth> <needle> <out>");
     let needle = args.next().unwrap_or_default().to_lowercase();
     let out = args.next().expect("out file");
     let auth = std::fs::read_to_string(&cred)?.trim().to_string();

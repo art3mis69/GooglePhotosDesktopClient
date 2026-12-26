@@ -43,6 +43,8 @@ macOS is stricter than Windows:
 2. Sign the app and helper with hardened runtime:
    ```bash
    codesign --force --options runtime --timestamp --sign "Developer ID Application: …" \
+     "Google Photos Desktop Client.app/Contents/MacOS/lv-video" 2>/dev/null || true
+   codesign --force --options runtime --timestamp --sign "Developer ID Application: …" \
      "Google Photos Desktop Client.app/Contents/MacOS/GooglePhotosDesktopClient"
    codesign --force --options runtime --timestamp --sign "Developer ID Application: …" \
      "Google Photos Desktop Client.app"
@@ -63,7 +65,7 @@ Without them the scripts build unsigned artifacts and print a clear warning.
 Linux desktops generally do not show "unsigned app" malware warnings like Windows/macOS, but package trust matters:
 
 - Distributing `.deb`/`.rpm` through a signed repository (APT/YUM/DNF with GPG keys) gives automatic verification.
-- For standalone packages, sign with `debsigs`/`rpmsign` and publish `SHA256SUMS` plus a detached GPG signature (`gpg --detach-sign`). `package-linux.sh` already writes `SHA256SUMS-linux-<arch>.txt`; add your release key signature in CI if desired.
+- For standalone packages, sign with `debsigs`/`rpmsign` and publish `SHA256SUMS` plus a detached GPG signature (`gpg --detach-sign`). `package-linux.sh` writes `SHA256SUMS-linux-<arch>.txt`; signing is currently a manual step (there is no GPG/debsigs/rpmsign hook in CI).
 - Flatpak/Snap/AppImage are optional additional channels with their own signing (e.g. AppImage GPG signature).
 
 ## Credentials hygiene

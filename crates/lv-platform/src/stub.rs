@@ -1,5 +1,5 @@
 use crate::BitmapFrame;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -9,15 +9,32 @@ fn run_output(cmd: &mut Command) -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+    if text.is_empty() { None } else { Some(text) }
 }
 
-pub fn extract_thumbnail(_path: &Path, _max_dim: u32) -> Result<BitmapFrame> {
-    bail!("HEIC thumbnail extraction is not implemented on this platform")
+pub fn extract_thumbnail(path: &Path, max_dim: u32) -> Result<BitmapFrame> {
+    let img = image::open(path)
+        .with_context(|| format!("failed to decode thumbnail source {}", path.display()))?;
+    let max_dim = max_dim.max(16);
+    let thumb = img.thumbnail(max_dim, max_dim).to_rgba8();
+    let (w, h) = thumb.dimensions();
+    let mut bgra = thumb.into_raw();
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Ok(BitmapFrame {
+        width: w,
+        height: h,
+        bgra,
+    })
+}
+
+fn has_tool(name: &str) -> bool {
+    Command::new(name)
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 /// Open the native folder picker: AppleScript on macOS, Zenity or KDialog on
@@ -34,16 +51,16 @@ pub fn pick_folder() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        if let Some(p) = run_output(
-            Command::new("zenity")
-                .args(["--file-selection", "--directory", "--title=Choose folder"]),
-        ) {
-            return Some(PathBuf::from(p));
+        if has_tool("zenity") {
+            return run_output(Command::new("zenity").args([
+                "--file-selection",
+                "--directory",
+                "--title=Choose folder",
+            ]))
+            .map(PathBuf::from);
         }
-        return run_output(
-            Command::new("kdialog").args(["--getexistingdirectory", "."]),
-        )
-        .map(PathBuf::from);
+        return run_output(Command::new("kdialog").args(["--getexistingdirectory", "."]))
+            .map(PathBuf::from);
     }
 }
 
@@ -59,11 +76,11 @@ pub fn pick_executable() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        if let Some(p) = run_output(Command::new("zenity").args([
-            "--file-selection",
-            "--title=Choose executable",
-        ])) {
-            return Some(PathBuf::from(p));
+        if has_tool("zenity") {
+            return run_output(
+                Command::new("zenity").args(["--file-selection", "--title=Choose executable"]),
+            )
+            .map(PathBuf::from);
         }
         return run_output(Command::new("kdialog").args(["--getopenfilename", "."]))
             .map(PathBuf::from);
@@ -82,19 +99,16 @@ pub fn pick_subtitle_file() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        if let Some(p) = run_output(Command::new("zenity").args([
-            "--file-selection",
-            "--title=Choose subtitle",
-            "--file-filter=Subtitles | *.srt *.vtt",
-        ])) {
-            return Some(PathBuf::from(p));
+        if has_tool("zenity") {
+            return run_output(Command::new("zenity").args([
+                "--file-selection",
+                "--title=Choose subtitle",
+                "--file-filter=Subtitles | *.srt *.vtt",
+            ]))
+            .map(PathBuf::from);
         }
-        return run_output(Command::new("kdialog").args([
-            "--getopenfilename",
-            ".",
-            "*.srt *.vtt",
-        ]))
-        .map(PathBuf::from);
+        return run_output(Command::new("kdialog").args(["--getopenfilename", ".", "*.srt *.vtt"]))
+            .map(PathBuf::from);
     }
 }
 
@@ -157,7 +171,7 @@ pub fn reveal_in_explorer(path: &Path) -> Result<()> {
 
 /// Check whether a process with `pid` exists. Uses `kill(pid, 0)` on Unix.
 pub fn process_alive(pid: u32) -> bool {
-    if pid == 0 {
+    if pid == 0 || pid > i32::MAX as u32 {
         return false;
     }
     #[cfg(unix)]
@@ -189,7 +203,13 @@ impl ShmFrameWriter {
     pub fn name(&self) -> &str {
         ""
     }
-    pub fn write_frame(&mut self, _width: u32, _height: u32, _seq: u64, _bgra: &[u8]) -> Result<()> {
+    pub fn write_frame(
+        &mut self,
+        _width: u32,
+        _height: u32,
+        _seq: u64,
+        _bgra: &[u8],
+    ) -> Result<()> {
         bail!("unsupported platform")
     }
 }
@@ -200,7 +220,12 @@ impl ShmFrameReader {
     pub fn open(_name: &str) -> Result<Self> {
         bail!("built-in video playback is currently implemented on Windows only")
     }
-    pub fn read_frame(&self, _expected_width: u32, _expected_height: u32) -> Result<BitmapFrame> {
+    pub fn read_frame(
+        &self,
+        _expected_width: u32,
+        _expected_height: u32,
+        _expected_seq: u64,
+    ) -> Result<BitmapFrame> {
         bail!("unsupported platform")
     }
 }
@@ -212,8 +237,12 @@ impl WasapiOutput {
         anyhow::bail!("built-in audio output is currently implemented on Windows only")
     }
     pub fn start(&self) {}
-    pub fn buffered_frames(&self) -> u32 { 0 }
-    pub fn buffer_frames(&self) -> u32 { 0 }
+    pub fn buffered_frames(&self) -> u32 {
+        0
+    }
+    pub fn buffer_frames(&self) -> u32 {
+        0
+    }
     pub fn write(&mut self, _samples: &[f32]) -> anyhow::Result<bool> {
         anyhow::bail!("unsupported platform")
     }
@@ -221,6 +250,10 @@ impl WasapiOutput {
     pub fn resume(&mut self) {}
     pub fn reset(&mut self) {}
     pub fn set_volume(&self, _level: f32) {}
-    pub fn sample_rate(&self) -> u32 { 44100 }
-    pub fn channels(&self) -> u16 { 2 }
+    pub fn sample_rate(&self) -> u32 {
+        44100
+    }
+    pub fn channels(&self) -> u16 {
+        2
+    }
 }
