@@ -45,6 +45,8 @@ function Find-SignTool {
 $signPfx = $null
 $signTemp = $null
 $signTool = $null
+$signCertThumbprint = $null
+$signCertImported = $false
 $signPassword = $env:GPDC_SIGN_PFX_PASSWORD
 if ($env:GPDC_SIGN_PFX_BASE64) {
     $signTemp = Join-Path $env:TEMP ("gphotos_codesign_" + [guid]::NewGuid().ToString("N") + ".pfx")
@@ -55,17 +57,27 @@ if ($env:GPDC_SIGN_PFX_BASE64) {
 }
 
 function Sign-Artifact([string]$path) {
-    if (-not $script:signPfx) { return }
+    if (-not $script:signCertThumbprint) { return }
     if (-not $script:signTool) { $script:signTool = Find-SignTool }
     if (-not $script:signTool) { throw "signtool.exe not found (install the Windows SDK) for code signing" }
-    & $script:signTool sign /fd SHA256 /td SHA256 /tr "http://timestamp.digicert.com" /f $script:signPfx /p $signPassword $path
+    & $script:signTool sign /fd SHA256 /td SHA256 /tr "http://timestamp.digicert.com" /sha1 $script:signCertThumbprint $path
     if ($LASTEXITCODE -ne 0) { throw "codesign failed for $path" }
     Write-Host "Signed: $path"
 }
 
 try {
     if ($signPfx) {
-        Write-Host "Code signing enabled (Authenticode PFX)."
+        # Import the PFX into the temporary current-user store so the password
+        # is not passed to signtool on the command line (visible in process lists).
+        $secure = if ([string]::IsNullOrEmpty($signPassword)) {
+            New-Object System.Security.SecureString
+        } else {
+            ConvertTo-SecureString $signPassword -AsPlainText -Force
+        }
+        $cert = Import-PfxCertificate -FilePath $signPfx -CertStoreLocation Cert:\CurrentUser\My -Password $secure -ErrorAction Stop
+        $signCertThumbprint = $cert.Thumbprint
+        $signCertImported = $true
+        Write-Host "Code signing enabled (Authenticode PFX imported into temporary user certificate store)."
         Sign-Artifact $appExe
         Sign-Artifact $videoExe
     } else {
@@ -80,6 +92,8 @@ New-Item -ItemType Directory -Force $portableDir | Out-Null
 Copy-Item $appExe $portableDir
 Copy-Item $videoExe $portableDir
 Copy-Item (Join-Path $root "LICENSE") $portableDir
+Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $portableDir
+Copy-Item (Join-Path $root "THIRD_PARTY_LICENSES.txt") $portableDir
 Copy-Item (Join-Path $root "README.md") $portableDir
 Set-Content -Path (Join-Path $portableDir "portable.txt") -Value "Portable mode: settings, library index and caches are stored in the data folder next to this executable." -Encoding ASCII
 
@@ -99,7 +113,7 @@ if ($Installer) {
         if ($cmd) { $iscc = $cmd.Source }
     }
     if (-not $iscc) {
-        Write-Warning "Inno Setup (ISCC.exe) not found; skipping installer. Install Inno Setup 6.3+ to build the setup executable."
+        throw "Inno Setup (ISCC.exe) not found but -Installer was requested. Install Inno Setup 6.3+."
     } else {
         & $iscc "/DAppVersion=$Version" "/DArch=$Arch" "/DSourceDir=$portableDir" (Join-Path $root "packaging\windows\installer.iss")
         if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed" }
@@ -109,5 +123,8 @@ if ($Installer) {
     }
 }
 } finally {
+    if ($signCertImported -and $signCertThumbprint) {
+        Remove-Item -Path "Cert:\CurrentUser\My\$signCertThumbprint" -Force -ErrorAction SilentlyContinue
+    }
     if ($signTemp -and (Test-Path $signTemp)) { Remove-Item -Force $signTemp -ErrorAction SilentlyContinue }
 }

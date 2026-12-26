@@ -2757,12 +2757,6 @@ dependencies = [
 
 [[package]]
 name = "imagesize"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e54e57b4c48b40f7aec75635392b12b3421fa26fe8b4332e63138ed278459c"
-
-[[package]]
-name = "imagesize"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
@@ -3134,6 +3128,8 @@ dependencies = [
  "anyhow",
  "async-channel",
  "chrono",
+ "crc32fast",
+ "flate2",
  "getrandom 0.4.4",
  "gpui",
  "gpui_platform",
@@ -3143,6 +3139,7 @@ dependencies = [
  "lv-log",
  "lv-platform",
  "serde_json",
+ "sha2",
  "smallvec",
  "ureq",
 ]
@@ -3152,11 +3149,12 @@ name = "lv-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "getrandom 0.4.4",
- "imagesize 0.14.0",
+ "imagesize",
  "kamadak-exif",
+ "lv-log",
  "ring",
  "rusqlite",
  "serde",
@@ -3179,6 +3177,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "ureq",
  "url",
 ]
 
@@ -3191,8 +3190,8 @@ name = "lv-platform"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "serde",
- "serde_json",
  "windows 0.61.3",
 ]
 
@@ -6071,7 +6070,7 @@ dependencies = [
  "flate2",
  "fontdb 0.24.0",
  "harfrust 0.12.0",
- "imagesize 0.15.0",
+ "imagesize",
  "kurbo",
  "log",
  "pico-args",

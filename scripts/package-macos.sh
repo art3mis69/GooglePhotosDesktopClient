@@ -31,6 +31,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/GooglePhotosDesktopClient" "$APP/Contents/MacOS/"
 [ -f "$BIN/lv-video" ] && cp "$BIN/lv-video" "$APP/Contents/MacOS/"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
+cp THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
+cp THIRD_PARTY_LICENSES.txt "$APP/Contents/Resources/THIRD_PARTY_LICENSES.txt"
 
 sed -e "s|@VERSION@|$VERSION|g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
 
@@ -38,12 +40,16 @@ sed -e "s|@VERSION@|$VERSION|g" packaging/macos/Info.plist > "$APP/Contents/Info
 if [ -f packaging/icon.png ] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
   ICONSET="$DIST/macos-$ARCH/AppIcon.iconset"
   rm -rf "$ICONSET"; mkdir -p "$ICONSET"
-  for sz in 16 32 64 128 256 512; do
+  for sz in 16 32 128 256 512; do
     sips -z "$sz" "$sz" packaging/icon.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
     dbl=$((sz * 2))
     sips -z "$dbl" "$dbl" packaging/icon.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
   done
-  iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns" || true
+  if ! iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"; then
+    rm -rf "$ICONSET"
+    echo "Failed to build AppIcon.icns" >&2
+    exit 1
+  fi
   rm -rf "$ICONSET"
 fi
 
@@ -72,7 +78,12 @@ if [ -n "$SIGN_IDENTITY" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}
   echo "Submitting app for Apple notarization…"
   xcrun notarytool store-credentials "$NOTARY_PROFILE" \
     --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD"
-  xcrun notarytool submit "$ZIP_INITIAL" --keychain-profile "$NOTARY_PROFILE" --wait
+  NOTARY_JSON="$(xcrun notarytool submit "$ZIP_INITIAL" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)"
+  if ! printf '%s' "$NOTARY_JSON" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"Accepted"'; then
+    echo "macOS app notarization was not accepted:" >&2
+    printf '%s\n' "$NOTARY_JSON" >&2
+    exit 1
+  fi
   xcrun stapler staple "$APP"
   xcrun stapler validate "$APP"
 elif [ -n "$SIGN_IDENTITY" ]; then
@@ -88,10 +99,26 @@ echo "App archive: $ZIP"
 if command -v hdiutil >/dev/null 2>&1; then
   DMG="$DIST/google-photos-desktop-client-$VERSION-macos-$ARCH.dmg"
   rm -f "$DMG"
-  hdiutil create -volname "Google Photos Desktop Client" -srcfolder "$APP" -ov -format UDZO "$DMG" >/dev/null
+  STAGE="$DIST/macos-$ARCH/dmg-stage"
+  rm -rf "$STAGE"
+  mkdir -p "$STAGE"
+  if command -v ditto >/dev/null 2>&1; then
+    ditto "$APP" "$STAGE/Google Photos Desktop Client.app"
+  else
+    cp -R "$APP" "$STAGE/Google Photos Desktop Client.app"
+  fi
+  ln -s /Applications "$STAGE/Applications"
+  hdiutil create -volname "Google Photos Desktop Client" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+  rm -rf "$STAGE"
   if [ -n "$SIGN_IDENTITY" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
-    xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait || true
-    xcrun stapler staple "$DMG" || true
+    DMG_JSON="$(xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)"
+    if ! printf '%s' "$DMG_JSON" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"Accepted"'; then
+      echo "macOS DMG notarization was not accepted:" >&2
+      printf '%s\n' "$DMG_JSON" >&2
+      exit 1
+    fi
+    xcrun stapler staple "$DMG"
+    xcrun stapler validate "$DMG"
   fi
   echo "Disk image: $DMG"
 fi

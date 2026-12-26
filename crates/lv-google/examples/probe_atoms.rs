@@ -4,13 +4,15 @@
 //! Usage: cargo run -p lv-google --release --example probe_atoms -- <auth-file> [min_mb] [max_count]
 
 use anyhow::Result;
-use lv_google::mobile_client::MobileClient;
 use lv_google::GphotosClient;
+use lv_google::mobile_client::MobileClient;
 use std::io::Read;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let cred = args.next().expect("usage: probe_atoms <auth-file> [min_mb] [max_count]");
+    let cred = args
+        .next()
+        .expect("usage: probe_atoms <auth-file> [min_mb] [max_count]");
     let min_mb: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     let max_count: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(12);
     let needle = args.next().unwrap_or_default().to_lowercase();
@@ -73,7 +75,8 @@ fn main() -> Result<()> {
         let mut pos = 0usize;
         let mut layout = Vec::new();
         while pos + 8 <= buf.len() && layout.len() < 8 {
-            let size = u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as u64;
+            let size =
+                u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as u64;
             let typ = String::from_utf8_lossy(&buf[pos + 4..pos + 8]).to_string();
             let (hdr, size) = if size == 1 && pos + 16 <= buf.len() {
                 let big = u64::from_be_bytes(buf[pos + 8..pos + 16].try_into().unwrap());

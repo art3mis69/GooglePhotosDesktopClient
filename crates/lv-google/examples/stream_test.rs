@@ -11,21 +11,36 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn main() -> anyhow::Result<()> {
-    let arg = std::env::args().nth(1).expect("usage: stream_test <auth-file> [index] [height]");
-    let pick = std::env::args().nth(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-    let height = std::env::args().nth(3).and_then(|s| s.parse::<u32>().ok()).unwrap_or(720);
+    let arg = std::env::args()
+        .nth(1)
+        .expect("usage: stream_test <auth-file> [index] [height]");
+    let pick = std::env::args()
+        .nth(2)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let height = std::env::args()
+        .nth(3)
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(720);
     let auth_data = std::fs::read_to_string(&arg)?.trim().to_string();
     let mut client = MobileClient::new(&auth_data)?;
     let t0 = Instant::now();
     let (items, _) = client.list_page(None)?;
-    println!("listed {} items in {:.1}s", items.len(), t0.elapsed().as_secs_f32());
+    println!(
+        "listed {} items in {:.1}s",
+        items.len(),
+        t0.elapsed().as_secs_f32()
+    );
 
     let mut videos: Vec<_> = items
         .iter()
         .filter(|i| i.is_video && i.video_duration_ms.unwrap_or(0) >= 5_000)
         .collect();
     videos.sort_by_key(|v| v.video_duration_ms.unwrap_or(0));
-    let video = videos.get(pick).or_else(|| videos.first()).expect("no video in page");
+    let video = videos
+        .get(pick)
+        .or_else(|| videos.first())
+        .expect("no video in page");
     println!(
         "picked video: key={}… dur={:.1}s size={} bytes {}x{} fav={} archived={} origin={} loc={:?}",
         &video.media_key[..video.media_key.len().min(10)],
@@ -41,7 +56,11 @@ fn main() -> anyhow::Result<()> {
 
     let t1 = Instant::now();
     let manifest = client.get_dash_manifest(&video.media_key)?;
-    println!("dash manifest: {} bytes in {:.2}s", manifest.len(), t1.elapsed().as_secs_f32());
+    println!(
+        "dash manifest: {} bytes in {:.2}s",
+        manifest.len(),
+        t1.elapsed().as_secs_f32()
+    );
     let t2 = Instant::now();
     let proxy = StreamProxy::start_dash(&manifest, height)?;
     println!(
@@ -110,7 +129,9 @@ fn main() -> anyhow::Result<()> {
                                 );
                             }
                         }
-                        Some("state") => println!("[{:5.2}s] state {}", start.elapsed().as_secs_f32(), line),
+                        Some("state") => {
+                            println!("[{:5.2}s] state {}", start.elapsed().as_secs_f32(), line)
+                        }
                         Some("ended") => {
                             println!("[{:5.2}s] ENDED", start.elapsed().as_secs_f32());
                             break;

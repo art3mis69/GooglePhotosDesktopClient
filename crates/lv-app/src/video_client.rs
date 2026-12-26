@@ -1,5 +1,5 @@
 use lv_platform::ShmFrameReader;
-use lv_platform::ipc::{VideoCommand, VideoEvent};
+use lv_platform::ipc::{MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH, VideoCommand, VideoEvent};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -49,8 +49,21 @@ fn find_lv_video_exe() -> Option<PathBuf> {
 }
 
 impl VideoSession {
-    pub fn spawn(media_path: &Path, max_w: u32, max_h: u32) -> anyhow::Result<Self> {
-        Self::spawn_inner(media_path.to_string_lossy().as_ref(), max_w, max_h, 0)
+    pub fn spawn(
+        media_path: &Path,
+        max_w: u32,
+        max_h: u32,
+        gpu: bool,
+        ffmpeg: Option<&Path>,
+    ) -> anyhow::Result<Self> {
+        Self::spawn_inner(
+            media_path.to_string_lossy().as_ref(),
+            max_w,
+            max_h,
+            0,
+            gpu,
+            ffmpeg,
+        )
     }
 
     /// Like [`VideoSession::spawn`], starting playback at `start_ms`.
@@ -60,13 +73,28 @@ impl VideoSession {
         max_w: u32,
         max_h: u32,
         start_ms: u64,
+        gpu: bool,
+        ffmpeg: Option<&Path>,
     ) -> anyhow::Result<Self> {
-        Self::spawn_inner(media_path.to_string_lossy().as_ref(), max_w, max_h, start_ms)
+        Self::spawn_inner(
+            media_path.to_string_lossy().as_ref(),
+            max_w,
+            max_h,
+            start_ms,
+            gpu,
+            ffmpeg,
+        )
     }
 
     /// Spawn lv-video with a URL (e.g. the localhost stream proxy) as the media source.
-    pub fn spawn_url(url: &str, max_w: u32, max_h: u32) -> anyhow::Result<Self> {
-        Self::spawn_inner(url, max_w, max_h, 0)
+    pub fn spawn_url(
+        url: &str,
+        max_w: u32,
+        max_h: u32,
+        gpu: bool,
+        ffmpeg: Option<&Path>,
+    ) -> anyhow::Result<Self> {
+        Self::spawn_inner(url, max_w, max_h, 0, gpu, ffmpeg)
     }
 
     /// Like [`VideoSession::spawn_url`], starting playback at `start_ms`.
@@ -76,8 +104,10 @@ impl VideoSession {
         max_w: u32,
         max_h: u32,
         start_ms: u64,
+        gpu: bool,
+        ffmpeg: Option<&Path>,
     ) -> anyhow::Result<Self> {
-        Self::spawn_inner(url, max_w, max_h, start_ms)
+        Self::spawn_inner(url, max_w, max_h, start_ms, gpu, ffmpeg)
     }
 
     fn spawn_inner(
@@ -85,8 +115,14 @@ impl VideoSession {
         max_w: u32,
         max_h: u32,
         start_ms: u64,
+        gpu: bool,
+        ffmpeg: Option<&Path>,
     ) -> anyhow::Result<Self> {
-        let exe_name = if cfg!(windows) { "lv-video.exe" } else { "lv-video" };
+        let exe_name = if cfg!(windows) {
+            "lv-video.exe"
+        } else {
+            "lv-video"
+        };
         let exe = find_lv_video_exe().ok_or_else(|| {
             anyhow::anyhow!(
                 "missing helper {exe_name} next to the application executable (build with `cargo build -p lv-video`)"
@@ -95,11 +131,15 @@ impl VideoSession {
         let mut cmd = Command::new(&exe);
         cmd.arg(media_arg)
             .arg("--max-w")
-            .arg(max_w.clamp(320, 1920).to_string())
+            .arg(max_w.clamp(320, MAX_FRAME_WIDTH).to_string())
             .arg("--max-h")
-            .arg(max_h.clamp(240, 1080).to_string());
+            .arg(max_h.clamp(240, MAX_FRAME_HEIGHT).to_string());
         if start_ms > 0 {
             cmd.arg("--start-ms").arg(start_ms.to_string());
+        }
+        cmd.arg("--gpu").arg(if gpu { "on" } else { "off" });
+        if let Some(ffmpeg) = ffmpeg {
+            cmd.arg("--ffmpeg").arg(ffmpeg);
         }
         let mut child = cmd
             .stdin(Stdio::piped())
@@ -120,6 +160,7 @@ impl VideoSession {
             .ok_or_else(|| anyhow::anyhow!("lv-video stdout pipe unavailable"))?;
 
         let (tx, rx) = async_channel::bounded::<VideoMessage>(4);
+        let rx_drain = rx.clone();
 
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
@@ -158,17 +199,28 @@ impl VideoSession {
                         width,
                         height,
                         position_ms,
-                        seq: _,
+                        seq,
                     } => {
-                        if let Some(ref r) = shm {
-                            if let Ok(frame) = r.read_frame(width, height) {
-                                // Drop stale frame if UI is behind so playback stays real-time.
-                                let _ = tx.try_send(VideoMessage::Frame {
-                                    width: frame.width,
-                                    height: frame.height,
-                                    position_ms,
-                                    bgra: frame.bgra,
-                                });
+                        if let Some(ref r) = shm
+                            && let Ok(frame) = r.read_frame(width, height, seq)
+                        {
+                            // Keep the latest frame when the UI falls behind:
+                            // drop the oldest queued frame instead of the newest.
+                            let mut msg = VideoMessage::Frame {
+                                width: frame.width,
+                                height: frame.height,
+                                position_ms,
+                                bgra: frame.bgra,
+                            };
+                            loop {
+                                match tx.try_send(msg) {
+                                    Ok(()) => break,
+                                    Err(async_channel::TrySendError::Full(returned)) => {
+                                        let _ = rx_drain.try_recv();
+                                        msg = returned;
+                                    }
+                                    Err(_) => break,
+                                }
                             }
                         }
                     }
@@ -201,13 +253,12 @@ impl VideoSession {
     }
 
     pub fn send(&self, cmd: VideoCommand) {
-        if let Ok(mut guard) = self.stdin.lock() {
-            if let Some(stdin) = guard.as_mut() {
-                if let Ok(line) = serde_json::to_string(&cmd) {
-                    let _ = writeln!(stdin, "{line}");
-                    let _ = stdin.flush();
-                }
-            }
+        if let Ok(mut guard) = self.stdin.lock()
+            && let Some(stdin) = guard.as_mut()
+            && let Ok(line) = serde_json::to_string(&cmd)
+        {
+            let _ = writeln!(stdin, "{line}");
+            let _ = stdin.flush();
         }
     }
 
@@ -216,11 +267,11 @@ impl VideoSession {
         if let Ok(mut guard) = self.stdin.lock() {
             *guard = None;
         }
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(mut child) = guard.take()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -230,4 +281,3 @@ impl Drop for VideoSession {
         self.stop();
     }
 }
-

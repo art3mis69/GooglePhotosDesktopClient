@@ -12,7 +12,7 @@ static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 /// `auth_data` is the full credential string expected by the mobile client
 /// (`Email=...\nandroidId=...\nToken=...`) or the marker `cookies:<path>` for
 /// the legacy browser-cookie client. It is a secret: never display or log it.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct GoogleAccount {
     #[serde(default)]
     pub email: String,
@@ -29,6 +29,35 @@ impl GoogleAccount {
     }
 }
 
+impl std::fmt::Debug for GoogleAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleAccount")
+            .field("email", &"<redacted>")
+            .field("auth_data", &"<redacted>")
+            .finish()
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 /// Extract the account email from a mobile credential / auth response blob.
 /// Looks for `Email=...` / `email=...` lines (also `&`-separated).
 pub fn email_from_auth_data(auth_data: &str) -> Option<String> {
@@ -38,19 +67,19 @@ pub fn email_from_auth_data(auth_data: &str) -> Option<String> {
             continue;
         };
         if key.trim().eq_ignore_ascii_case("email") {
-            let value = value.trim();
+            let value = percent_decode(value.trim());
             if value.contains('@')
                 && value.len() <= 254
                 && !value.chars().any(|c| c.is_whitespace() || c.is_control())
             {
-                return Some(value.to_string());
+                return Some(value);
             }
         }
     }
     None
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default)]
     pub folders: Vec<PathBuf>,
@@ -92,6 +121,17 @@ pub struct AppSettings {
     #[serde(default)]
     pub video_quality: String,
 
+    /// Use GPU hardware video decoding/scaling when available. Uses FFmpeg's
+    /// hardware decoder when installed, otherwise Media Foundation's GPU video
+    /// processor. Disable to force the software Media Foundation path.
+    #[serde(default = "default_true")]
+    pub video_gpu_acceleration: bool,
+
+    /// Recent search queries, newest first (shown when the search box is
+    /// focused). Cleared from Settings -> Library.
+    #[serde(default)]
+    pub search_history: Vec<String>,
+
     /// Optional custom folder for temporary files (streaming buffers and
     /// original downloads). Empty = the system temp directory.
     #[serde(default)]
@@ -108,14 +148,64 @@ pub struct AppSettings {
     #[serde(default = "default_background_source")]
     pub background_url: String,
 
+    /// True when one or more stored credentials could not be decrypted on load.
+    /// Not persisted; the ciphertext is kept intact so a later save preserves it.
+    #[serde(skip)]
+    pub credential_decrypt_failed: bool,
+
     /// Preserve unknown settings written by other versions/tools
     /// (e.g. `gotohp_path`, `delete_after_upload`).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
+impl std::fmt::Debug for AppSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let path_state = |value: &str| {
+            if value.trim().is_empty() {
+                "<default>"
+            } else {
+                "<redacted>"
+            }
+        };
+        let background_state = if self.background_url.trim().is_empty() {
+            "<none>"
+        } else if self.background_url.eq_ignore_ascii_case("bing-daily") {
+            "bing-daily"
+        } else {
+            "<redacted>"
+        };
+        f.debug_struct("AppSettings")
+            .field("folder_count", &self.folders.len())
+            .field("google_accounts", &self.google_accounts)
+            .field("active_google_account", &"<redacted>")
+            .field("google_auth_data", &"<redacted>")
+            .field("view_mode", &self.view_mode)
+            .field("theme_mode", &self.theme_mode)
+            .field("theme_name", &self.theme_name)
+            .field("video_quality", &self.video_quality)
+            .field("video_gpu_acceleration", &self.video_gpu_acceleration)
+            .field("search_history_count", &self.search_history.len())
+            .field("temp_dir", &path_state(&self.temp_dir))
+            .field("downloads_dir", &path_state(&self.downloads_dir))
+            .field("background_url", &background_state)
+            .field("credential_decrypt_failed", &self.credential_decrypt_failed)
+            .finish()
+    }
+}
+
 fn default_background_source() -> String {
     "bing-daily".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Comparison key for folder-root overlap checks. Canonicalizing resolves
+/// symlinks/case when the path exists; otherwise fall back to the raw path.
+fn folder_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 impl Default for AppSettings {
@@ -130,9 +220,12 @@ impl Default for AppSettings {
             theme_mode: String::new(),
             theme_name: String::new(),
             video_quality: String::new(),
+            video_gpu_acceleration: true,
+            search_history: Vec::new(),
             temp_dir: String::new(),
             downloads_dir: String::new(),
             background_url: default_background_source(),
+            credential_decrypt_failed: false,
             extra: Map::new(),
         }
     }
@@ -164,12 +257,11 @@ impl AppSettings {
                 return path;
             }
         }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if dir.join("portable.txt").is_file() || dir.join("portable").is_file() {
-                    return dir.join("data");
-                }
-            }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+            && (dir.join("portable.txt").is_file() || dir.join("portable").is_file())
+        {
+            return dir.join("data");
         }
         #[cfg(target_os = "windows")]
         {
@@ -207,7 +299,10 @@ impl AppSettings {
             return PathBuf::from(app_data).join("localview");
         }
         if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(".local").join("share").join("localview");
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("localview");
         }
         PathBuf::from(".localview")
     }
@@ -222,19 +317,43 @@ impl AppSettings {
 
     pub fn load(data_dir: &Path) -> Self {
         let path = Self::settings_path(data_dir);
-        let Ok(bytes) = std::fs::read(&path) else {
-            return Self::default();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) => {
+                lv_log::error("settings", &format!("failed to read settings file: {e}"));
+                return Self::default();
+            }
         };
-        let mut settings: Self = serde_json::from_slice(&bytes).unwrap_or_default();
-        let needs_migration = settings.has_plaintext_credentials()
+        let mut settings: Self = match serde_json::from_slice(&bytes) {
+            Ok(s) => s,
+            Err(e) => {
+                lv_log::error(
+                    "settings",
+                    &format!("settings file is corrupt; preserving it and using defaults: {e}"),
+                );
+                let backup = data_dir.join("settings.json.corrupt");
+                let _ = write_atomic(&backup, &bytes);
+                return Self::default();
+            }
+        };
+        let mut needs_migration = settings.has_plaintext_credentials()
             || !settings.google_auth_data.trim().is_empty()
             || !settings.google_cookies_path.trim().is_empty();
         settings.decrypt_credentials(data_dir);
         settings.migrate();
+        if settings.normalize_folders() {
+            needs_migration = true;
+        }
         if needs_migration {
             // Persist the encrypted/migrated form immediately so legacy
             // plaintext credentials do not remain on disk.
-            let _ = settings.save(data_dir);
+            if let Err(e) = settings.save(data_dir) {
+                lv_log::error(
+                    "settings",
+                    &format!("failed to persist migrated settings: {e}"),
+                );
+            }
         }
         settings
     }
@@ -249,24 +368,36 @@ impl AppSettings {
                 && !credentials::is_encrypted(&self.google_auth_data))
     }
 
-    fn decrypt_field(data_dir: &Path, value: &mut String) {
+    fn decrypt_field(data_dir: &Path, value: &mut String) -> bool {
         if value.is_empty() || !credentials::is_encrypted(value) {
-            return;
+            return false;
         }
         // On failure keep the encrypted value intact: a later save must not
         // overwrite it with an empty string or double-encrypt it.
-        if let Ok(plain) = credentials::decrypt(data_dir, value) {
-            *value = plain;
+        match credentials::decrypt(data_dir, value) {
+            Ok(plain) => {
+                *value = plain;
+                false
+            }
+            Err(e) => {
+                lv_log::warn(
+                    "settings",
+                    &format!("could not decrypt stored account credential: {e}"),
+                );
+                true
+            }
         }
     }
 
     fn decrypt_credentials(&mut self, data_dir: &Path) {
+        let mut failed = false;
         for account in &mut self.google_accounts {
-            Self::decrypt_field(data_dir, &mut account.email);
-            Self::decrypt_field(data_dir, &mut account.auth_data);
+            failed |= Self::decrypt_field(data_dir, &mut account.email);
+            failed |= Self::decrypt_field(data_dir, &mut account.auth_data);
         }
-        Self::decrypt_field(data_dir, &mut self.active_google_account);
-        Self::decrypt_field(data_dir, &mut self.google_auth_data);
+        failed |= Self::decrypt_field(data_dir, &mut self.active_google_account);
+        failed |= Self::decrypt_field(data_dir, &mut self.google_auth_data);
+        self.credential_decrypt_failed = failed;
     }
 
     fn encrypt_field(data_dir: &Path, value: &mut String) -> Result<()> {
@@ -292,9 +423,13 @@ impl AppSettings {
     pub fn migrate(&mut self) {
         let legacy_auth = self.google_auth_data.trim().to_string();
         if !legacy_auth.is_empty() {
-            if !self.google_accounts.iter().any(|a| a.auth_data == legacy_auth) {
-                let email =
-                    email_from_auth_data(&legacy_auth).unwrap_or_else(|| "Google Photos".to_string());
+            if !self
+                .google_accounts
+                .iter()
+                .any(|a| a.auth_data == legacy_auth)
+            {
+                let email = email_from_auth_data(&legacy_auth)
+                    .unwrap_or_else(|| "Google Photos".to_string());
                 if !self
                     .google_accounts
                     .iter()
@@ -347,36 +482,46 @@ impl AppSettings {
         let path = Self::settings_path(data_dir);
         let encrypted = self.encrypted_copy(data_dir)?;
         let json = serde_json::to_string_pretty(&encrypted)?;
-        // Credentials live in settings.json; keep it owner-only on Unix.
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let mut opts = std::fs::OpenOptions::new();
-            opts.create(true).write(true).truncate(true).mode(0o600);
-            let mut file = opts
-                .open(&path)
-                .with_context(|| format!("failed to write {}", path.display()))?;
-            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-            file.write_all(json.as_bytes())
-                .with_context(|| format!("failed to write {}", path.display()))?;
-            file.flush()
-                .with_context(|| format!("failed to write {}", path.display()))?;
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::write(&path, json)
-                .with_context(|| format!("failed to write {}", path.display()))?;
-        }
+        write_atomic(&path, json.as_bytes())
+            .with_context(|| format!("failed to write {}", path.display()))?;
         Ok(())
     }
 
     pub fn add_folder(&mut self, folder: PathBuf) -> bool {
-        if self.folders.iter().any(|f| f == &folder) {
+        let new_key = folder_key(&folder);
+        // Reject folders already covered by an existing root (including
+        // nested duplicates) so scans never overlap and fight over ownership.
+        if self
+            .folders
+            .iter()
+            .any(|f| new_key.starts_with(folder_key(f)))
+        {
             return false;
         }
+        // If the new root contains existing child roots, the parent covers
+        // them; drop the nested entries to keep folder roots disjoint.
+        self.folders
+            .retain(|f| !folder_key(f).starts_with(&new_key));
         self.folders.push(folder);
         true
+    }
+
+    /// Collapse overlapping folder roots, keeping the broadest root. Returns
+    /// true when the list changed.
+    fn normalize_folders(&mut self) -> bool {
+        let original = self.folders.clone();
+        let mut normalized: Vec<PathBuf> = Vec::new();
+        for folder in original.iter().cloned() {
+            let key = folder_key(&folder);
+            if normalized.iter().any(|f| key.starts_with(folder_key(f))) {
+                continue;
+            }
+            normalized.retain(|f| !folder_key(f).starts_with(&key));
+            normalized.push(folder);
+        }
+        let changed = normalized != self.folders;
+        self.folders = normalized;
+        changed
     }
 
     /// Add a Google account or update the credential of an existing one
@@ -497,6 +642,77 @@ impl AppSettings {
     }
 }
 
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("settings.json");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_file_name(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce));
+    let result = (|| -> Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp)
+            .with_context(|| format!("failed to create {}", tmp.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        file.write_all(bytes)
+            .with_context(|| format!("failed to write {}", tmp.display()))?;
+        file.flush()
+            .with_context(|| format!("failed to flush {}", tmp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to sync {}", tmp.display()))?;
+        drop(file);
+
+        #[cfg(unix)]
+        {
+            std::fs::rename(&tmp, path)
+                .with_context(|| format!("failed to replace {}", path.display()))?;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows::Win32::Storage::FileSystem::{
+                MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            };
+            use windows::core::PCWSTR;
+            let from: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
+            let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            unsafe {
+                MoveFileExW(
+                    PCWSTR(from.as_ptr()),
+                    PCWSTR(to.as_ptr()),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+                .map_err(|e| anyhow::anyhow!("failed to replace settings file: {e}"))?;
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(&tmp, path)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,7 +720,10 @@ mod tests {
     #[test]
     fn email_parsed_from_credential() {
         let cred = "Email=alice@example.com\nandroidId=abc\nToken=aas_et/xyz";
-        assert_eq!(email_from_auth_data(cred).as_deref(), Some("alice@example.com"));
+        assert_eq!(
+            email_from_auth_data(cred).as_deref(),
+            Some("alice@example.com")
+        );
         assert_eq!(
             email_from_auth_data("androidId=abc&token=x&email=bob@example.org").as_deref(),
             Some("bob@example.org")
@@ -566,15 +785,25 @@ mod tests {
         s.save(dir.path()).unwrap();
 
         let on_disk = std::fs::read_to_string(AppSettings::settings_path(dir.path())).unwrap();
-        assert!(!on_disk.contains("SUPERSECRET-TOKEN"), "token leaked: {on_disk}");
-        assert!(!on_disk.contains("alice@example.com"), "email leaked: {on_disk}");
+        assert!(
+            !on_disk.contains("SUPERSECRET-TOKEN"),
+            "token leaked: {on_disk}"
+        );
+        assert!(
+            !on_disk.contains("alice@example.com"),
+            "email leaked: {on_disk}"
+        );
         assert!(on_disk.contains("enc:v1:"));
         assert!(dir.path().join("credentials.key").exists());
 
         let loaded = AppSettings::load(dir.path());
         assert_eq!(loaded.google_accounts.len(), 1);
         assert_eq!(loaded.google_accounts[0].email, "alice@example.com");
-        assert!(loaded.google_accounts[0].auth_data.contains("SUPERSECRET-TOKEN"));
+        assert!(
+            loaded.google_accounts[0]
+                .auth_data
+                .contains("SUPERSECRET-TOKEN")
+        );
         assert_eq!(loaded.active_google_account, "alice@example.com");
     }
 
@@ -595,13 +824,21 @@ mod tests {
         .unwrap();
 
         let loaded = AppSettings::load(dir.path());
-        assert!(loaded.google_accounts[0].auth_data.contains("OLD-PLAINTEXT-SECRET"));
+        assert!(
+            loaded.google_accounts[0]
+                .auth_data
+                .contains("OLD-PLAINTEXT-SECRET")
+        );
         let on_disk = std::fs::read_to_string(AppSettings::settings_path(dir.path())).unwrap();
         assert!(!on_disk.contains("OLD-PLAINTEXT-SECRET"));
         assert!(!on_disk.contains("alice@example.com"));
         // Loading the migrated file again still yields usable plaintext in memory.
         let reloaded = AppSettings::load(dir.path());
-        assert!(reloaded.google_accounts[0].auth_data.contains("OLD-PLAINTEXT-SECRET"));
+        assert!(
+            reloaded.google_accounts[0]
+                .auth_data
+                .contains("OLD-PLAINTEXT-SECRET")
+        );
         assert_eq!(reloaded.google_accounts[0].email, "alice@example.com");
     }
 
@@ -662,6 +899,40 @@ mod tests {
     }
 
     #[test]
+    fn decrypt_failure_is_reported_and_ciphertext_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = AppSettings::default();
+        s.add_google_account("alice@example.com", "secret-token");
+        s.save(dir.path()).unwrap();
+        std::fs::remove_file(dir.path().join("credentials.key")).unwrap();
+        let loaded = AppSettings::load(dir.path());
+        assert!(loaded.credential_decrypt_failed);
+        assert!(loaded.google_accounts[0].email.starts_with("enc:v1:"));
+        assert!(loaded.google_accounts[0].auth_data.starts_with("enc:v1:"));
+    }
+
+    #[test]
+    fn folder_roots_stay_disjoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("pics");
+        let child = parent.join("sub");
+        std::fs::create_dir_all(&child).unwrap();
+
+        let mut s = AppSettings::default();
+        assert!(s.add_folder(parent.clone()));
+        assert!(!s.add_folder(parent.clone()));
+        assert!(
+            !s.add_folder(child.clone()),
+            "nested child must be rejected"
+        );
+
+        let mut s2 = AppSettings::default();
+        assert!(s2.add_folder(child.clone()));
+        assert!(s2.add_folder(parent.clone()));
+        assert_eq!(s2.folders, vec![parent]);
+    }
+
+    #[test]
     fn custom_storage_paths_and_quality_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = AppSettings::default();
@@ -669,17 +940,28 @@ mod tests {
         assert!(s.temp_dir.is_empty());
         assert!(s.downloads_dir.is_empty());
         assert_eq!(s.resolved_temp_dir(), std::env::temp_dir());
-        assert_eq!(s.resolved_downloads_dir(), AppSettings::default_downloads_dir());
+        assert_eq!(
+            s.resolved_downloads_dir(),
+            AppSettings::default_downloads_dir()
+        );
 
         s.video_quality = "original".into();
+        assert!(s.video_gpu_acceleration);
+        s.video_gpu_acceleration = false;
+        s.search_history = vec!["beach".into(), "2024".into()];
         s.temp_dir = r"D:\LocalView\Temp".into();
         s.downloads_dir = r"D:\LocalView\Downloads".into();
         s.save(dir.path()).unwrap();
         let reloaded = AppSettings::load(dir.path());
         assert_eq!(reloaded.video_quality, "original");
+        assert!(!reloaded.video_gpu_acceleration);
+        assert_eq!(reloaded.search_history, vec!["beach", "2024"]);
         assert_eq!(reloaded.temp_dir, r"D:\LocalView\Temp");
         assert_eq!(reloaded.downloads_dir, r"D:\LocalView\Downloads");
-        assert_eq!(reloaded.resolved_temp_dir(), PathBuf::from(r"D:\LocalView\Temp"));
+        assert_eq!(
+            reloaded.resolved_temp_dir(),
+            PathBuf::from(r"D:\LocalView\Temp")
+        );
         assert_eq!(
             reloaded.resolved_downloads_dir(),
             PathBuf::from(r"D:\LocalView\Downloads")

@@ -7,7 +7,9 @@ license-file.workspace = true
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

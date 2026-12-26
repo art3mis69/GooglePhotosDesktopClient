@@ -9,8 +9,8 @@ cd "$ROOT"
 
 RAW_ARCH="${1:-$(uname -m)}"
 case "$RAW_ARCH" in
-  x64|x86_64|amd64) ARCH="x64"; TARGET="x86_64-unknown-linux-gnu"; NFPM_ARCH="amd64" ;;
-  arm64|aarch64)    ARCH="arm64"; TARGET="aarch64-unknown-linux-gnu"; NFPM_ARCH="arm64" ;;
+  x64|x86_64|amd64) ARCH="x64"; TARGET="x86_64-unknown-linux-gnu"; NFPM_ARCH="amd64"; RPM_ARCH="x86_64" ;;
+  arm64|aarch64)    ARCH="arm64"; TARGET="aarch64-unknown-linux-gnu"; NFPM_ARCH="arm64"; RPM_ARCH="aarch64" ;;
   *) echo "Unsupported architecture: $RAW_ARCH (use x64 or arm64)" >&2; exit 2 ;;
 esac
 
@@ -38,7 +38,7 @@ cp "$BIN/GooglePhotosDesktopClient" "$STAGE/usr/lib/google-photos-desktop-client
 [ -f "$BIN/lv-video" ] && cp "$BIN/lv-video" "$STAGE/usr/lib/google-photos-desktop-client/"
 cp packaging/linux/google-photos-desktop-client.desktop "$STAGE/usr/share/applications/"
 cp packaging/icon.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/google-photos-desktop-client.svg"
-cp LICENSE "$STAGE/usr/share/doc/google-photos-desktop-client/"
+cp LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt "$STAGE/usr/share/doc/google-photos-desktop-client/"
 ln -sf /usr/lib/google-photos-desktop-client/GooglePhotosDesktopClient "$STAGE/usr/bin/gphotos-desktop"
 ln -sf /usr/lib/google-photos-desktop-client/GooglePhotosDesktopClient "$STAGE/usr/bin/google-photos-desktop-client"
 
@@ -48,7 +48,7 @@ rm -rf "$PORT"
 mkdir -p "$PORT"
 cp "$BIN/GooglePhotosDesktopClient" "$PORT/"
 [ -f "$BIN/lv-video" ] && cp "$BIN/lv-video" "$PORT/"
-cp LICENSE README.md "$PORT/"
+cp LICENSE README.md THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt "$PORT/"
 printf '%s\n' "Portable mode: settings, library index and caches are stored in the data folder next to this executable." > "$PORT/portable.txt"
 tar -C "$DIST/linux-$ARCH" -czf "$DIST/google-photos-desktop-client-$VERSION-linux-$ARCH-portable.tar.gz" portable
 echo "Portable archive: $DIST/google-photos-desktop-client-$VERSION-linux-$ARCH-portable.tar.gz"
@@ -60,7 +60,7 @@ if command -v nfpm >/dev/null 2>&1; then
       -e "s|@STAGE@|$STAGE|g" \
       packaging/linux/nfpm.yaml.in > "$CFG"
   nfpm package -f "$CFG" -p deb -t "$DIST/google-photos-desktop-client_${VERSION}_${NFPM_ARCH}.deb"
-  nfpm package -f "$CFG" -p rpm -t "$DIST/google-photos-desktop-client-${VERSION}-1.${NFPM_ARCH}.rpm"
+  nfpm package -f "$CFG" -p rpm -t "$DIST/google-photos-desktop-client-${VERSION}-1.${RPM_ARCH}.rpm"
   echo "Packages: $DIST/google-photos-desktop-client_${VERSION}_${NFPM_ARCH}.deb and .rpm"
 else
   echo "nfpm not found; skipped .deb and .rpm. Install nfpm to build Linux packages." >&2
@@ -69,7 +69,7 @@ fi
 # Checksums for release verification.
 (
   cd "$DIST"
-  find . -maxdepth 1 -type f \( -name "google-photos-desktop-client-*" \) -print0 \
+  find . -maxdepth 1 -type f \( -name "google-photos-desktop-client*" \) -print0 \
     | sort -z | xargs -0 sha256sum > "SHA256SUMS-linux-$ARCH.txt"
 )
 echo "Checksums: $DIST/SHA256SUMS-linux-$ARCH.txt"
