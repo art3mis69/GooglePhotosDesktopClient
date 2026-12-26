@@ -4796,6 +4796,9 @@ impl LocalViewApp {
                             VideoMessage::Ended => {
                                 v.video_playing = false;
                                 v.video_ended = true;
+                                if v.video_duration_ms > 0 {
+                                    v.video_pos_ms = v.video_duration_ms;
+                                }
                                 if let Some(ref s) = v.video {
                                     s.stop();
                                 }
@@ -13026,8 +13029,9 @@ impl LocalViewApp {
         let pos_label = format_duration(v.video_pos_ms);
         let dur_label = format_duration(v.video_duration_ms);
         let playing = v.video_playing;
+        let video_ended = v.video_ended;
         let has_video_session = v.video.is_some();
-        let video_active = is_video && (has_video_session || v.video_ended);
+        let video_active = is_video && (has_video_session || video_ended);
         let video_duration_ms = v.video_duration_ms;
         let video_pos_ms = v.video_pos_ms;
         let video_volume = v.video_volume;
@@ -13829,7 +13833,7 @@ impl LocalViewApp {
                             cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                 if ev.click_count >= 2 {
                                     app.toggle_fullscreen(window, cx);
-                                } else {
+                                } else if !app.viewer.as_ref().is_some_and(|v| v.video_ended) {
                                     app.toggle_play_pause(cx);
                                 }
                             }),
@@ -13960,7 +13964,13 @@ impl LocalViewApp {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(paint(0xffffff))
                                 .cursor_pointer()
-                                .child(if playing { "Pause" } else { "Play" })
+                                .child(if playing {
+                                    "Pause"
+                                } else if video_ended {
+                                    "Replay"
+                                } else {
+                                    "Play"
+                                })
                                 .on_click(cx.listener(|app, _, _, cx| app.toggle_play_pause(cx))),
                         )
                     })
