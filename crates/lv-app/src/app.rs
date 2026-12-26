@@ -1694,8 +1694,18 @@ fn format_date_compact(ts: i64) -> String {
         .unwrap_or_default()
 }
 
-/// Find VLC: standard install locations first, then PATH.
-fn find_ffmpeg() -> Option<PathBuf> {
+fn managed_ffmpeg_path(data_dir: &Path) -> PathBuf {
+    let exe = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    data_dir.join("ffmpeg").join(exe)
+}
+
+/// Find an existing system FFmpeg: `FFMPEG_PATH`, standard Windows install
+/// locations, then `PATH`.
+fn find_system_ffmpeg() -> Option<PathBuf> {
     let exe = if cfg!(windows) {
         "ffmpeg.exe"
     } else {
@@ -1721,6 +1731,402 @@ fn find_ffmpeg() -> Option<PathBuf> {
         }
     }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Prefer a user-installed/system FFmpeg. If none is present, use a copy
+/// downloaded from Settings into the app data folder.
+fn find_ffmpeg(data_dir: &Path) -> Option<PathBuf> {
+    find_system_ffmpeg().or_else(|| {
+        let managed = managed_ffmpeg_path(data_dir);
+        managed.is_file().then_some(managed)
+    })
+}
+
+const FFMPEG_ZIP_MAX_BYTES: u64 = 320 * 1024 * 1024;
+const FFMPEG_EXE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+fn read_u16_at(data: &[u8], off: usize) -> Option<u16> {
+    let b = data.get(off..off + 2)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn read_u32_at(data: &[u8], off: usize) -> Option<u32> {
+    let b = data.get(off..off + 4)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn find_eocd(tail: &[u8]) -> Option<usize> {
+    if tail.len() < 22 {
+        return None;
+    }
+    let mut pos = tail.len() - 22;
+    loop {
+        if tail[pos] == 0x50
+            && tail[pos + 1] == 0x4b
+            && tail[pos + 2] == 0x05
+            && tail[pos + 3] == 0x06
+        {
+            let comment_len = read_u16_at(tail, pos + 20)? as usize;
+            if pos + 22 + comment_len <= tail.len() {
+                return Some(pos);
+            }
+        }
+        if pos == 0 {
+            return None;
+        }
+        pos -= 1;
+    }
+}
+
+/// Extract only the `ffmpeg(.exe)` executable from a ZIP archive, verifying
+/// its CRC and size before atomically replacing `dest`.
+fn extract_ffmpeg_from_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
+    use flate2::read::DeflateDecoder;
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    let mut file = std::fs::File::open(zip_path)
+        .map_err(|e| format!("could not open downloaded FFmpeg archive: {e}"))?;
+    let len = file
+        .metadata()
+        .map_err(|e| format!("could not stat FFmpeg archive: {e}"))?
+        .len();
+    if len == 0 || len > FFMPEG_ZIP_MAX_BYTES {
+        return Err("FFmpeg archive has an invalid size".into());
+    }
+    let tail_len = len.min(65557);
+    file.seek(SeekFrom::End(-(tail_len as i64)))
+        .map_err(|e| format!("could not read FFmpeg archive: {e}"))?;
+    let mut tail = vec![0u8; tail_len as usize];
+    file.read_exact(&mut tail)
+        .map_err(|e| format!("could not read FFmpeg archive: {e}"))?;
+    let eocd = find_eocd(&tail).ok_or("FFmpeg archive is not a valid ZIP file")?;
+    let entries = read_u16_at(&tail, eocd + 10).ok_or("invalid ZIP directory")? as usize;
+    let cd_size = read_u32_at(&tail, eocd + 12).ok_or("invalid ZIP directory")? as u64;
+    let cd_offset = read_u32_at(&tail, eocd + 16).ok_or("invalid ZIP directory")? as u64;
+    if cd_offset == 0xFFFF_FFFF || cd_size == 0xFFFF_FFFF || entries == 0xFFFF {
+        return Err("FFmpeg ZIP64 archives are not supported".into());
+    }
+    if cd_size > 32 * 1024 * 1024 || cd_offset.saturating_add(cd_size) > len {
+        return Err("FFmpeg archive has an invalid central directory".into());
+    }
+    file.seek(SeekFrom::Start(cd_offset))
+        .map_err(|e| format!("could not read FFmpeg archive: {e}"))?;
+    let mut cd = vec![0u8; cd_size as usize];
+    file.read_exact(&mut cd)
+        .map_err(|e| format!("could not read FFmpeg archive: {e}"))?;
+    let target_suffix = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    let mut found: Option<(u16, u32, u64, u64, u64)> = None;
+    let mut pos = 0usize;
+    for _ in 0..entries {
+        if cd.get(pos..pos + 46).is_none() || read_u32_at(&cd, pos) != Some(0x0201_4b50) {
+            return Err("FFmpeg archive has a corrupt ZIP directory".into());
+        }
+        let compression = read_u16_at(&cd, pos + 10).ok_or("corrupt ZIP entry")?;
+        let crc = read_u32_at(&cd, pos + 16).ok_or("corrupt ZIP entry")?;
+        let comp_size = read_u32_at(&cd, pos + 20).ok_or("corrupt ZIP entry")? as u64;
+        let uncomp_size = read_u32_at(&cd, pos + 24).ok_or("corrupt ZIP entry")? as u64;
+        let name_len = read_u16_at(&cd, pos + 28).ok_or("corrupt ZIP entry")? as usize;
+        let extra_len = read_u16_at(&cd, pos + 30).ok_or("corrupt ZIP entry")? as usize;
+        let comment_len = read_u16_at(&cd, pos + 32).ok_or("corrupt ZIP entry")? as usize;
+        let local_offset = read_u32_at(&cd, pos + 42).ok_or("corrupt ZIP entry")? as u64;
+        let name_end = pos
+            .checked_add(46)
+            .and_then(|v| v.checked_add(name_len))
+            .ok_or("corrupt ZIP entry")?;
+        let name_bytes = cd.get(pos + 46..name_end).ok_or("corrupt ZIP entry")?;
+        let name = String::from_utf8_lossy(name_bytes).replace('\\', "/");
+        let file_name = name.rsplit('/').next().unwrap_or("");
+        if file_name.eq_ignore_ascii_case(target_suffix)
+            && name
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != "..")
+        {
+            found = Some((compression, crc, comp_size, uncomp_size, local_offset));
+        }
+        pos = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or("corrupt ZIP directory")?;
+    }
+    let (compression, expected_crc, comp_size, uncomp_size, local_offset) =
+        found.ok_or("FFmpeg binary was not found inside the downloaded archive")?;
+    if uncomp_size == 0 || uncomp_size > FFMPEG_EXE_MAX_BYTES || comp_size > FFMPEG_ZIP_MAX_BYTES {
+        return Err("FFmpeg binary has an invalid size".into());
+    }
+    if local_offset.saturating_add(30) > len {
+        return Err("FFmpeg binary has an invalid archive offset".into());
+    }
+    file.seek(SeekFrom::Start(local_offset))
+        .map_err(|e| format!("could not read FFmpeg archive: {e}"))?;
+    let mut local = [0u8; 30];
+    file.read_exact(&mut local)
+        .map_err(|e| format!("could not read FFmpeg archive: {e}"))?;
+    if read_u32_at(&local, 0) != Some(0x0403_4b50) {
+        return Err("FFmpeg archive has a corrupt local header".into());
+    }
+    let local_name_len = read_u16_at(&local, 26).ok_or("corrupt ZIP header")? as u64;
+    let local_extra_len = read_u16_at(&local, 28).ok_or("corrupt ZIP header")? as u64;
+    let data_offset = local_offset
+        .saturating_add(30)
+        .saturating_add(local_name_len)
+        .saturating_add(local_extra_len);
+    if data_offset.saturating_add(comp_size) > len {
+        return Err("FFmpeg binary is truncated inside the archive".into());
+    }
+    file.seek(SeekFrom::Start(data_offset))
+        .map_err(|e| format!("could not read FFmpeg archive: {e}"))?;
+    let temp_dest = dest.with_file_name(format!(
+        ".{}.{}.part",
+        dest.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("ffmpeg"),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&temp_dest);
+    let mut out = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temp_dest)
+        .map_err(|e| format!("could not create FFmpeg file: {e}"))?;
+    let result = (|| -> Result<(), String> {
+        let mut crc = crc32fast::Hasher::new();
+        let mut written = 0u64;
+        let mut buf = [0u8; 128 * 1024];
+        let mut read_chunk =
+            |reader: &mut dyn Read, out: &mut std::fs::File| -> Result<(), String> {
+                loop {
+                    let n = reader
+                        .read(&mut buf)
+                        .map_err(|e| format!("could not extract FFmpeg: {e}"))?;
+                    if n == 0 {
+                        break;
+                    }
+                    written += n as u64;
+                    if written > uncomp_size {
+                        return Err("FFmpeg binary is larger than expected".into());
+                    }
+                    crc.update(&buf[..n]);
+                    out.write_all(&buf[..n])
+                        .map_err(|e| format!("could not write FFmpeg: {e}"))?;
+                }
+                Ok(())
+            };
+        let mut limited = (&mut file).take(comp_size);
+        match compression {
+            0 => read_chunk(&mut limited, &mut out)?,
+            8 => {
+                let mut decoder = DeflateDecoder::new(limited);
+                read_chunk(&mut decoder, &mut out)?;
+            }
+            other => return Err(format!("unsupported ZIP compression method {other}")),
+        }
+        out.flush()
+            .map_err(|e| format!("could not flush FFmpeg: {e}"))?;
+        if written != uncomp_size {
+            return Err("FFmpeg binary size mismatch".into());
+        }
+        if crc.finalize() != expected_crc {
+            return Err("FFmpeg binary checksum mismatch".into());
+        }
+        Ok(())
+    })();
+    drop(out);
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&temp_dest);
+        return Err(e);
+    }
+    let _ = std::fs::remove_file(dest);
+    std::fs::rename(&temp_dest, dest).map_err(|e| {
+        let _ = std::fs::remove_file(&temp_dest);
+        format!("could not install FFmpeg: {e}")
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o755));
+    }
+    Ok(())
+}
+
+/// Download the official-ish BtbN FFmpeg LGPL build for this Windows
+/// architecture, verify the SHA-256 published by GitHub, and extract only
+/// `ffmpeg.exe` into the app data folder.
+fn download_and_install_ffmpeg(
+    data_dir: &Path,
+    progress: &Arc<Mutex<(u64, u64)>>,
+) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+
+    if !cfg!(windows) {
+        return Err("Automatic FFmpeg download is only available on Windows. Install FFmpeg with your system package manager.".into());
+    }
+    let asset_name = match std::env::consts::ARCH {
+        "x86_64" => "ffmpeg-master-latest-win64-lgpl.zip",
+        "aarch64" => "ffmpeg-master-latest-winarm64-lgpl.zip",
+        other => return Err(format!("FFmpeg download is not available for {other}")),
+    };
+    let agent = build_ureq_agent(15, 60);
+    let meta_url = "https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/latest";
+    let meta_headers = vec![
+        (
+            "User-Agent".to_string(),
+            "google-photos-desktop-client".to_string(),
+        ),
+        (
+            "Accept".to_string(),
+            "application/vnd.github+json".to_string(),
+        ),
+    ];
+    let meta_resp = lv_google::get_url_with_redirects(&agent, meta_url, &meta_headers, false)
+        .map_err(|e| format!("could not fetch FFmpeg release information: {e}"))?;
+    if !meta_resp.status().is_success() {
+        return Err(format!(
+            "could not fetch FFmpeg release information (HTTP {})",
+            meta_resp.status().as_u16()
+        ));
+    }
+    let mut meta_bytes = Vec::new();
+    meta_resp
+        .into_body()
+        .into_reader()
+        .take(8 * 1024 * 1024)
+        .read_to_end(&mut meta_bytes)
+        .map_err(|e| format!("could not read FFmpeg release information: {e}"))?;
+    let meta: serde_json::Value = serde_json::from_slice(&meta_bytes)
+        .map_err(|e| format!("invalid FFmpeg release information: {e}"))?;
+    let assets = meta
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .ok_or("FFmpeg release information has no assets")?;
+    let asset = assets
+        .iter()
+        .find(|a| {
+            a.get("name")
+                .and_then(|v| v.as_str())
+                .is_some_and(|n| n == asset_name)
+        })
+        .ok_or("FFmpeg release does not contain the expected Windows build")?;
+    let url = asset
+        .get("browser_download_url")
+        .and_then(|v| v.as_str())
+        .ok_or("FFmpeg asset has no download URL")?;
+    if !url.starts_with("https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/") {
+        return Err("FFmpeg download URL is not from the expected release host".into());
+    }
+    let expected_sha = asset
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .ok_or("FFmpeg release metadata has no SHA-256 digest")?;
+    if expected_sha.len() != 64 || !expected_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("FFmpeg release metadata has an invalid SHA-256 digest".into());
+    }
+
+    let dir = data_dir.join("ffmpeg");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create FFmpeg folder: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let zip_path = dir.join(format!(
+        ".ffmpeg_download_{}_{}.zip",
+        std::process::id(),
+        now_micros()
+    ));
+    let result = (|| -> Result<PathBuf, String> {
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&zip_path)
+            .map_err(|e| format!("could not create FFmpeg download file: {e}"))?;
+        let headers = vec![
+            (
+                "User-Agent".to_string(),
+                "google-photos-desktop-client".to_string(),
+            ),
+            ("Accept".to_string(), "application/octet-stream".to_string()),
+            ("Accept-Encoding".to_string(), "identity".to_string()),
+        ];
+        let resp = lv_google::get_url_with_redirects(&agent, url, &headers, false)
+            .map_err(|e| format!("FFmpeg download failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "FFmpeg download failed (HTTP {})",
+                resp.status().as_u16()
+            ));
+        }
+        let total = response_content_length(&resp).unwrap_or(0);
+        if total > FFMPEG_ZIP_MAX_BYTES {
+            return Err("FFmpeg download is too large".into());
+        }
+        if let Ok(mut p) = progress.lock() {
+            *p = (0, total);
+        }
+        let mut reader = resp.into_body().into_reader();
+        let mut hasher = Sha256::new();
+        let mut downloaded = 0u64;
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("FFmpeg download failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            downloaded += n as u64;
+            if downloaded > FFMPEG_ZIP_MAX_BYTES {
+                return Err("FFmpeg download is too large".into());
+            }
+            hasher.update(&buf[..n]);
+            file.write_all(&buf[..n])
+                .map_err(|e| format!("could not write FFmpeg download: {e}"))?;
+            if let Ok(mut p) = progress.lock() {
+                *p = (downloaded, total);
+            }
+        }
+        file.flush()
+            .map_err(|e| format!("could not flush FFmpeg download: {e}"))?;
+        drop(file);
+        let actual_sha = hex_digest(hasher.finalize().as_slice());
+        if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+            return Err("FFmpeg download checksum mismatch; file removed".into());
+        }
+        let dest = managed_ffmpeg_path(data_dir);
+        extract_ffmpeg_from_zip(&zip_path, &dest)?;
+        let mut cmd = std::process::Command::new(&dest);
+        cmd.arg("-version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
+        if !ok {
+            let _ = std::fs::remove_file(&dest);
+            return Err("downloaded FFmpeg could not be started".into());
+        }
+        Ok(dest)
+    })();
+    let _ = std::fs::remove_file(&zip_path);
+    result
 }
 
 fn find_vlc() -> Option<PathBuf> {
@@ -2415,7 +2821,6 @@ pub struct LocalViewApp {
     /// Incremented whenever a video stream (re)starts so stale async results
     /// can be discarded.
     stream_generation: u64,
-    /// Epoch for the IINA-style auto-hide timer of the viewer controls.
     /// Epoch for auto-clearing the viewer toast.
     toast_epoch: u64,
 
@@ -2423,6 +2828,12 @@ pub struct LocalViewApp {
     vlc_path: Option<PathBuf>,
     /// Detected FFmpeg executable (optional GPU video decode/scale backend).
     ffmpeg_path: Option<PathBuf>,
+    /// True while Settings is downloading the optional FFmpeg dependency.
+    ffmpeg_downloading: bool,
+    /// `(downloaded_bytes, total_bytes)` of the FFmpeg download.
+    ffmpeg_download_progress: (u64, u64),
+    /// Last FFmpeg download error, if any.
+    ffmpeg_download_error: Option<String>,
     /// Streaming proxies kept alive after handing a video to VLC.
     vlc_handoffs: Vec<StreamProxy>,
     /// Temp files kept alive after handing a video/image to VLC.
@@ -2534,6 +2945,7 @@ impl LocalViewApp {
             .collect();
 
         let view_mode = ViewMode::from_key(&settings.view_mode);
+        let ffmpeg_path = find_ffmpeg(&data_dir);
         let system_dark = matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -2579,7 +2991,10 @@ impl LocalViewApp {
             stream_generation: 0,
             toast_epoch: 0,
             vlc_path: find_vlc(),
-            ffmpeg_path: find_ffmpeg(),
+            ffmpeg_path,
+            ffmpeg_downloading: false,
+            ffmpeg_download_progress: (0, 0),
+            ffmpeg_download_error: None,
             vlc_handoffs: Vec::new(),
             vlc_temp_files: Vec::new(),
             vlc_growing_handoffs: Vec::new(),
@@ -3006,6 +3421,79 @@ impl LocalViewApp {
         self.settings.video_gpu_acceleration = enabled;
         self.save_settings();
         cx.notify();
+    }
+
+    fn refresh_ffmpeg(&mut self, cx: &mut Context<Self>) {
+        self.ffmpeg_path = find_ffmpeg(&self.data_dir);
+        self.ffmpeg_download_error = None;
+        cx.notify();
+    }
+
+    fn remove_downloaded_ffmpeg(&mut self, cx: &mut Context<Self>) {
+        let managed = managed_ffmpeg_path(&self.data_dir);
+        let _ = std::fs::remove_file(&managed);
+        self.ffmpeg_path = find_ffmpeg(&self.data_dir);
+        self.ffmpeg_download_error = None;
+        cx.notify();
+    }
+
+    fn download_ffmpeg(&mut self, cx: &mut Context<Self>) {
+        if self.ffmpeg_downloading {
+            return;
+        }
+        self.ffmpeg_downloading = true;
+        self.ffmpeg_download_progress = (0, 0);
+        self.ffmpeg_download_error = None;
+        cx.notify();
+        let data_dir = self.data_dir.clone();
+        let progress = Arc::new(Mutex::new((0u64, 0u64)));
+        let result_slot: Arc<Mutex<Option<Result<PathBuf, String>>>> = Arc::new(Mutex::new(None));
+        let prog_bg = Arc::clone(&progress);
+        let res_bg = Arc::clone(&result_slot);
+        std::thread::spawn(move || {
+            let result = download_and_install_ffmpeg(&data_dir, &prog_bg);
+            if let Ok(mut slot) = res_bg.lock() {
+                *slot = Some(result);
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_spawn(async {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                })
+                .await;
+                let prog = progress.lock().map(|p| *p).unwrap_or((0, 0));
+                let result = result_slot.lock().ok().and_then(|mut slot| slot.take());
+                let keep = this
+                    .update(cx, |app, cx| {
+                        if !app.ffmpeg_downloading {
+                            return false;
+                        }
+                        app.ffmpeg_download_progress = prog;
+                        if let Some(result) = result {
+                            app.ffmpeg_downloading = false;
+                            match result {
+                                Ok(path) => {
+                                    app.ffmpeg_path = Some(path);
+                                    app.ffmpeg_download_error = None;
+                                }
+                                Err(err) => {
+                                    app.ffmpeg_download_error = Some(err);
+                                }
+                            }
+                            cx.notify();
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn record_search_history(&mut self, query: &str) {
@@ -10635,6 +11123,173 @@ impl LocalViewApp {
                         app.set_gpu_video_pref(next, cx);
                     }))
             })
+            .child(Self::settings_section_label("FFMPEG GPU BACKEND (OPTIONAL)"))
+            .child({
+                let downloading = self.ffmpeg_downloading;
+                let found = self.ffmpeg_path.is_some();
+                let managed_path = managed_ffmpeg_path(&self.data_dir);
+                let is_managed = self.ffmpeg_path.as_deref() == Some(managed_path.as_path());
+                let error = self.ffmpeg_download_error.clone();
+                let (done, total) = self.ffmpeg_download_progress;
+                let pct = if total > 0 {
+                    Some(((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as u32)
+                } else {
+                    None
+                };
+                let desc = if downloading {
+                    match pct {
+                        Some(p) => format!(
+                            "Downloading FFmpeg… {p}% ({} / {})",
+                            format_bytes(done),
+                            format_bytes(total)
+                        ),
+                        None => "Downloading FFmpeg…".to_string(),
+                    }
+                } else if found {
+                    if is_managed {
+                        "Downloaded FFmpeg is installed in the app data folder and used for CUDA/NVDEC hardware decoding and GPU scaling.".to_string()
+                    } else {
+                        "Using the FFmpeg already installed on this PC for CUDA/NVDEC hardware decoding and GPU scaling.".to_string()
+                    }
+                } else {
+                    "FFmpeg is not bundled with the app. Install it separately or download it here to enable CUDA/NVDEC hardware decoding and GPU scaling. Without it the app uses Media Foundation.".to_string()
+                };
+                let progress_pct = if downloading {
+                    pct.unwrap_or(0) as f32 / 100.0
+                } else {
+                    0.0
+                };
+                div()
+                    .px_4()
+                    .py_3()
+                    .rounded_lg()
+                    .bg(paint(pal().surface_2))
+                    .border_1()
+                    .border_color(paint(pal().border))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(paint(pal().text))
+                                            .child("FFmpeg dependency"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(paint(pal().muted))
+                                            .child(desc),
+                                    )
+                                    .when_some(error, |el, err| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(paint(pal().danger))
+                                                .child(err),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_shrink_0()
+                                    .when(!downloading, |el| {
+                                        el.child(
+                                            div()
+                                                .id("settings-ffmpeg-check")
+                                                .px_2p5()
+                                                .py_1p5()
+                                                .rounded_md()
+                                                .bg(paint(pal().surface_3))
+                                                .hover(|s| s.bg(paint(pal().border)))
+                                                .text_xs()
+                                                .text_color(paint(pal().text))
+                                                .cursor_pointer()
+                                                .child("Check again")
+                                                .on_click(cx.listener(|app, _, _, cx| {
+                                                    app.refresh_ffmpeg(cx)
+                                                })),
+                                        )
+                                    })
+                                    .when(!downloading && !found, |el| {
+                                        el.child(
+                                            div()
+                                                .id("settings-ffmpeg-download")
+                                                .px_3()
+                                                .py_1p5()
+                                                .rounded_md()
+                                                .bg(paint(pal().accent))
+                                                .hover(|s| s.bg(paint(pal().accent_hover)))
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(paint(0xffffff))
+                                                .cursor_pointer()
+                                                .child("Download FFmpeg")
+                                                .on_click(cx.listener(|app, _, _, cx| {
+                                                    app.download_ffmpeg(cx)
+                                                })),
+                                        )
+                                    })
+                                    .when(!downloading && found && is_managed, |el| {
+                                        el.child(
+                                            div()
+                                                .id("settings-ffmpeg-remove")
+                                                .px_2p5()
+                                                .py_1p5()
+                                                .rounded_md()
+                                                .bg(paint(pal().danger_dim))
+                                                .hover(|s| s.bg(paint(pal().danger_hover)))
+                                                .text_xs()
+                                                .text_color(paint(pal().danger))
+                                                .cursor_pointer()
+                                                .child("Remove downloaded")
+                                                .on_click(cx.listener(|app, _, _, cx| {
+                                                    app.remove_downloaded_ffmpeg(cx)
+                                                })),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .when(downloading, |el| {
+                        el.child(
+                            div()
+                                .h(px(4.0))
+                                .w_full()
+                                .rounded_full()
+                                .bg(paint(pal().surface_3))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(progress_pct.clamp(0.0, 1.0)))
+                                        .rounded_full()
+                                        .bg(paint(pal().accent)),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(paint(pal().hint))
+                            .child("Downloads the LGPL FFmpeg build from github.com/FFmpeg-Builds/FFmpeg-Builds and verifies its SHA-256. FFmpeg is a separate project: https://ffmpeg.org/"),
+                    )
+            })
             .child(Self::settings_section_label("DEFAULT VIDEO QUALITY"))
             .child(list)
             .child(
@@ -14669,6 +15324,93 @@ mod tests {
             leftovers.is_empty(),
             "temporary .part files must be removed"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_ffmpeg_from_zip_and_rejects_bad_crc() {
+        fn make_zip(name: &str, data: &[u8], bad_crc: bool) -> Vec<u8> {
+            let mut crc = crc32fast::Hasher::new();
+            crc.update(data);
+            let crc = if bad_crc {
+                crc.finalize() ^ 0xFFFF_FFFF
+            } else {
+                crc.finalize()
+            };
+            let name = name.as_bytes();
+            let mut out = Vec::new();
+            // Local file header (stored, no data descriptor).
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name);
+            out.extend_from_slice(data);
+            let cd_offset = out.len() as u32;
+            // Central directory entry.
+            out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(name);
+            let cd_size = out.len() as u32 - cd_offset;
+            // End of central directory.
+            out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&cd_size.to_le_bytes());
+            out.extend_from_slice(&cd_offset.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "lv_app_ffmpeg_zip_test_{}_{}",
+            std::process::id(),
+            now_micros()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = format!(
+            "ffmpeg-test/bin/{}",
+            if cfg!(windows) {
+                "ffmpeg.exe"
+            } else {
+                "ffmpeg"
+            }
+        );
+        let zip = dir.join("ok.zip");
+        std::fs::write(&zip, make_zip(&entry, b"fake-ffmpeg", false)).unwrap();
+        let dest = dir.join("ffmpeg-out");
+        extract_ffmpeg_from_zip(&zip, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"fake-ffmpeg");
+
+        let bad_zip = dir.join("bad.zip");
+        std::fs::write(&bad_zip, make_zip(&entry, b"fake-ffmpeg", true)).unwrap();
+        let bad_dest = dir.join("ffmpeg-bad");
+        assert!(extract_ffmpeg_from_zip(&bad_zip, &bad_dest).is_err());
+        assert!(!bad_dest.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
