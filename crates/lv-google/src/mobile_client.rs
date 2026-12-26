@@ -2,12 +2,12 @@
 //!
 //! Two credential formats are supported:
 //!
-//! 1. **`oauth2_4/0A...` master token** (`OauthTokenClient`) â€” the `oauth_token` cookie value
+//! 1. **`oauth2_4/0A...` master token** (`OauthTokenClient`) — the `oauth_token` cookie value
 //!    from `accounts.google.com`, obtained via gotohp's Embedded Setup flow.
-//!    This is what you get when you do "Add Google account" â†’ "Open Google sign-in" in gotohp,
+//!    This is what you get when you do "Add Google account" → "Open Google sign-in" in gotohp,
 //!    then copy the `oauth_token` cookie value from browser DevTools.
 //!
-//! 2. **`androidId=...` string** (`MobileClient`) â€” full credential from ADB/ReVanced,
+//! 2. **`androidId=...` string** (`MobileClient`) — full credential from ADB/ReVanced,
 //!    same as `gotohp`/`gpmc`. Requires all fields: `androidId`, `Token`, `Email`, etc.
 //!
 //! Both clients implement [`GphotosClient`] so the app can use either transparently.
@@ -246,7 +246,7 @@ fn fetch_mobile_thumbnail(
     if !status.is_success() {
         lv_log::warn("api", &format!("thumbnail endpoint returned HTTP {status}"));
         bail!(
-            "thumbnail endpoint returned HTTP {status} for media key {}â€¦",
+            "thumbnail endpoint returned HTTP {status} for media key {}…",
             crate::short_key_prefix(media_key, 16)
         );
     }
@@ -254,7 +254,7 @@ fn fetch_mobile_thumbnail(
         .context("reading thumbnail response bytes")?;
     if bytes.is_empty() {
         bail!(
-            "thumbnail endpoint returned an empty body for media key {}â€¦",
+            "thumbnail endpoint returned an empty body for media key {}…",
             crate::short_key_prefix(media_key, 16)
         );
     }
@@ -405,7 +405,7 @@ fn download_mobile_item(
     if !status.is_success() {
         lv_log::warn("api", &format!("download endpoint returned HTTP {status}"));
         bail!(
-            "download endpoint returned HTTP {status} for media key {}â€¦",
+            "download endpoint returned HTTP {status} for media key {}…",
             crate::short_key_prefix(media_key, 16)
         );
     }
@@ -520,7 +520,7 @@ fn stream_mobile_item_to_file_progress(
 }
 
 // ---------------------------------------------------------------------------
-// Library actions (favorite / archive / trash / caption) â€” mobile API
+// Library actions (favorite / archive / trash / caption) — mobile API
 // ---------------------------------------------------------------------------
 
 fn pb_varint_field(fno: u32, v: u64) -> Vec<u8> {
@@ -966,7 +966,7 @@ pub fn add_google_account_from_oauth_token(oauth_token: &str) -> Result<(String,
 }
 
 // ---------------------------------------------------------------------------
-// OauthTokenClient â€” master tokens (`aas_et/...`, `oauth2rt_...`) and fresh
+// OauthTokenClient — master tokens (`aas_et/...`, `oauth2rt_...`) and fresh
 // one-time web tokens (`oauth2_4/...`) exchanged via the gpsoauth flow
 // ---------------------------------------------------------------------------
 
@@ -1070,9 +1070,9 @@ fn exchange_web_token_for_master(
 ///
 /// Two ways to construct it:
 ///
-/// * [`OauthTokenClient::new`] â€” pass a durable master token (`aas_et/...` or
+/// * [`OauthTokenClient::new`] — pass a durable master token (`aas_et/...` or
 ///   `oauth2rt_...`). No network call is made until the first API request.
-/// * [`OauthTokenClient::from_web_token`] â€” pass a fresh, unused
+/// * [`OauthTokenClient::from_web_token`] — pass a fresh, unused
 ///   `oauth2_4/...` `oauth_token` cookie value plus the account email. The
 ///   one-time web token is exchanged for a master token immediately (the web
 ///   token is single-use; store/reuse the resulting master token instead).
@@ -1279,7 +1279,7 @@ impl GphotosClient for OauthTokenClient {
 }
 
 // ---------------------------------------------------------------------------
-// MobileClient â€” for the full `androidId=...` credential string
+// MobileClient — for the full `androidId=...` credential string
 // ---------------------------------------------------------------------------
 
 pub struct MobileClient {
@@ -1292,7 +1292,7 @@ impl MobileClient {
     /// Create a new MobileClient from the `androidId=...&Token=...` credential string.
     pub fn new(auth_data: &str) -> Result<Self> {
         let parsed = parse_auth_data(auth_data)
-            .context("failed to parse auth_data â€” expected key=value pairs separated by '&'")?;
+            .context("failed to parse auth_data — expected key=value pairs separated by '&'")?;
 
         let required = [
             "androidId",
@@ -2413,7 +2413,7 @@ mod tests {
 
     #[test]
     fn oauth_token_client_accepts_master_tokens() {
-        // Does not make network calls â€” just validates construction.
+        // Does not make network calls — just validates construction.
         assert!(OauthTokenClient::new("oauth2rt_1/fakeMasterToken").is_ok());
         assert!(OauthTokenClient::new("aas_et/AKppINaFakeMasterToken").is_ok());
         assert!(OauthTokenClient::new("garbage-token").is_err());

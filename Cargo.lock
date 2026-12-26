@@ -3128,6 +3128,8 @@ dependencies = [
  "anyhow",
  "async-channel",
  "chrono",
+ "crc32fast",
+ "flate2",
  "getrandom 0.4.4",
  "gpui",
  "gpui_platform",
@@ -3137,6 +3139,7 @@ dependencies = [
  "lv-log",
  "lv-platform",
  "serde_json",
+ "sha2",
  "smallvec",
  "ureq",
 ]

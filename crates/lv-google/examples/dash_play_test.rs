@@ -4,9 +4,7 @@
 //! Usage: cargo run -p lv-google --release --example dash_play_test -- <auth-file> <needle> [height] [seconds]
 
 use lv_google::GphotosClient;
-use lv_google::stream_proxy::{
-    StreamProxy, auto_pick_height, dash_video_variants, measure_network_mbps,
-};
+use lv_google::stream_proxy::{StreamProxy, dash_video_variants};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -65,16 +63,13 @@ fn main() -> anyhow::Result<()> {
     }
     let variants = dash_video_variants(&manifest)?;
     let picked = if height == 0 {
-        let t = Instant::now();
-        let speed = measure_network_mbps(&manifest);
-        let h = auto_pick_height(&variants, speed, 1080);
-        println!(
-            "measure {:?} in {:.2}s -> pick {}",
-            speed,
-            t.elapsed().as_secs_f32(),
-            h
-        );
-        h
+        // Deterministic Auto: highest rendition that fits the 1080p default.
+        variants
+            .iter()
+            .filter(|v| v.height > 0 && v.height <= 1080)
+            .max_by_key(|v| (v.height, v.bandwidth))
+            .map(|v| v.height)
+            .unwrap_or(1080)
     } else {
         height
     };
