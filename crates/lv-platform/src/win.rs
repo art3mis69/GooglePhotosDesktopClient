@@ -76,7 +76,7 @@ pub fn extract_thumbnail(path: &Path, max_dim: u32) -> Result<BitmapFrame> {
     unsafe {
         let _ = DeleteObject(hbitmap.into());
     }
-    result
+    crate::resize_bitmap_frame(result?, max_dim)
 }
 
 fn hbitmap_to_bgra(hbitmap_raw: *mut core::ffi::c_void) -> Result<BitmapFrame> {

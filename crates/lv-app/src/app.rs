@@ -19,6 +19,7 @@ use lv_platform::{
     extract_thumbnail, open_in_default_app, pick_folder, pick_subtitle_file, process_alive,
     reveal_in_explorer,
 };
+use notify::{RecursiveMode, Watcher};
 use smallvec::smallvec;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -767,15 +768,25 @@ fn decode_image_bytes_limited(bytes: &[u8]) -> anyhow::Result<image::DynamicImag
         .map_err(|e| anyhow::anyhow!("failed to decode image: {e}"))
 }
 
-fn decode_image_path_limited(path: &Path) -> anyhow::Result<image::DynamicImage> {
-    let mut reader = image::ImageReader::open(path)
-        .map_err(|e| anyhow::anyhow!("could not open image: {e}"))?
-        .with_guessed_format()
-        .map_err(|e| anyhow::anyhow!("could not identify image format: {e}"))?;
-    reader.limits(image_limits());
-    reader
-        .decode()
-        .map_err(|e| anyhow::anyhow!("failed to decode image: {e}"))
+const MAX_IMAGE_FILE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Decode image bytes to RGBA8, applying any embedded ICC profile so
+/// wide-gamut photos are converted to sRGB before GPUI renders them.
+fn decode_image_bytes_rgba(bytes: &[u8]) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+    let dyn_img = decode_image_bytes_limited(bytes)?;
+    let mut rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    crate::image_color::color_manage_rgba(bytes, w, h, rgba.as_mut());
+    Ok((w, h, rgba.into_raw()))
+}
+
+fn decode_image_path_rgba(path: &Path) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+    let meta = std::fs::metadata(path).map_err(|e| anyhow::anyhow!("could not open image: {e}"))?;
+    if meta.len() == 0 || meta.len() > MAX_IMAGE_FILE_BYTES {
+        anyhow::bail!("image file has an invalid size");
+    }
+    let bytes = std::fs::read(path).map_err(|e| anyhow::anyhow!("could not read image: {e}"))?;
+    decode_image_bytes_rgba(&bytes)
 }
 
 fn random_hex(bytes: usize) -> String {
@@ -2862,6 +2873,9 @@ pub struct LocalViewApp {
     scan_generation: u64,
     pending_rescan: bool,
     pending_removed_folders: Vec<PathBuf>,
+    /// Native filesystem watcher for indexed local folders. Changes trigger
+    /// an automatic debounced rescan.
+    folder_watcher: Option<notify::RecommendedWatcher>,
     status_text: SharedString,
     status_is_error: bool,
 
@@ -3013,6 +3027,7 @@ impl LocalViewApp {
             scan_generation: 0,
             pending_rescan: false,
             pending_removed_folders: Vec::new(),
+            folder_watcher: None,
             status_text: "Ready".into(),
             status_is_error: false,
             viewer: None,
@@ -3027,6 +3042,7 @@ impl LocalViewApp {
         let _ = app.settings.save(&app.data_dir);
 
         app.load_library_and_rescan(cx);
+        app.restart_folder_watcher(cx);
         if let Some(active) = app.settings.active_account().map(|a| a.email.clone()) {
             app.ensure_account_loaded(&active, cx);
         }
@@ -3063,10 +3079,8 @@ impl LocalViewApp {
                 let result = cx
                     .background_spawn(async move {
                         let bytes = std::fs::read(&cache)?;
-                        let dyn_img = decode_image_bytes_limited(&bytes)?;
-                        let rgba = dyn_img.to_rgba8();
-                        let (w, h) = rgba.dimensions();
-                        anyhow::Ok((w, h, rgba_to_bgra(rgba.into_raw())))
+                        let (w, h, rgba) = decode_image_bytes_rgba(&bytes)?;
+                        anyhow::Ok((w, h, rgba_to_bgra(rgba)))
                     })
                     .await;
                 let _ = this.update(cx, |app, cx| {
@@ -3136,13 +3150,11 @@ impl LocalViewApp {
             let result = cx
                 .background_spawn(async move {
                     let bytes = fetch_background_image_bytes(&source_bg)?;
-                    let dyn_img = decode_image_bytes_limited(&bytes)
+                    let (w, h, rgba) = decode_image_bytes_rgba(&bytes)
                         .map_err(|e| anyhow::anyhow!("invalid image: {e}"))?;
-                    let rgba = dyn_img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
                     std::fs::write(&cache_tmp_bg, &bytes)
                         .map_err(|e| anyhow::anyhow!("could not cache background: {e}"))?;
-                    anyhow::Ok((w, h, rgba_to_bgra(rgba.into_raw())))
+                    anyhow::Ok((w, h, rgba_to_bgra(rgba)))
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -3583,6 +3595,7 @@ impl LocalViewApp {
         }
         let folder = self.settings.folders.remove(idx);
         self.save_settings();
+        self.restart_folder_watcher(cx);
         if !self.pending_removed_folders.iter().any(|f| f == &folder) {
             self.pending_removed_folders.push(folder.clone());
         }
@@ -3989,6 +4002,66 @@ impl LocalViewApp {
     // -----------------------------------------------------------------------
     // Local library scan
     // -----------------------------------------------------------------------
+
+    /// Rebuild the native filesystem watcher for the current local folders.
+    /// Watcher events are debounced and trigger a library rescan.
+    fn restart_folder_watcher(&mut self, cx: &mut Context<Self>) {
+        self.folder_watcher = None;
+        let folders: Vec<PathBuf> = self
+            .settings
+            .folders
+            .iter()
+            .filter(|folder| folder.is_dir())
+            .cloned()
+            .collect();
+        if folders.is_empty() {
+            return;
+        }
+        let (tx, rx) = async_channel::bounded::<()>(1);
+        let watcher_result =
+            notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+                if let Ok(event) = result
+                    && !matches!(event.kind, notify::EventKind::Access(_))
+                {
+                    let _ = tx.try_send(());
+                }
+            });
+        let Ok(mut watcher) = watcher_result else {
+            lv_log::warn("watch", "could not create filesystem watcher");
+            return;
+        };
+        let mut watched = 0usize;
+        for folder in folders {
+            if watcher.watch(&folder, RecursiveMode::Recursive).is_ok() {
+                watched += 1;
+            } else {
+                lv_log::warn("watch", "could not watch a local folder");
+            }
+        }
+        lv_log::info("watch", &format!("watching {watched} local folder(s)"));
+        if watched == 0 {
+            return;
+        }
+        self.folder_watcher = Some(watcher);
+        cx.spawn(async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                // Debounce bursts of events (copying/importing many files).
+                cx.background_spawn(async {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                })
+                .await;
+                while rx.try_recv().is_ok() {}
+                lv_log::info("watch", "local folder changed - rescanning");
+                let _ = this.update(cx, |app, cx| {
+                    app.status_text = "Folder changed - refreshing library.".into();
+                    app.status_is_error = false;
+                    app.load_library_and_rescan(cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
 
     fn load_library_and_rescan(&mut self, cx: &mut Context<Self>) {
         if self.scanning {
@@ -4664,10 +4737,16 @@ impl LocalViewApp {
                                 } else {
                                     fetch_url_bytes(&gp.thumbnail_url())?
                                 };
-                                let dyn_img = decode_image_bytes_limited(&bytes)?;
-                                let rgba = dyn_img.to_rgba8();
-                                let (w, h) = rgba.dimensions();
-                                anyhow::Ok((w, h, rgba_to_bgra(rgba.into_raw())))
+                                let (w, h, rgba) = decode_image_bytes_rgba(&bytes)?;
+                                let frame = lv_platform::resize_bitmap_frame(
+                                    lv_platform::BitmapFrame {
+                                        width: w,
+                                        height: h,
+                                        bgra: rgba_to_bgra(rgba),
+                                    },
+                                    384,
+                                )?;
+                                anyhow::Ok((frame.width, frame.height, frame.bgra))
                             })
                             .await;
                         let _ = this.update(cx, |app, cx| {
@@ -4706,6 +4785,7 @@ impl LocalViewApp {
                     if app.settings.add_folder(folder) {
                         let _ = app.settings.save(&app.data_dir);
                     }
+                    app.restart_folder_watcher(cx);
                     app.load_library_and_rescan(cx);
                     cx.notify();
                 });
@@ -4760,12 +4840,8 @@ impl LocalViewApp {
                                             .to_string()
                                     })
                             } else {
-                                decode_image_path_limited(&path)
-                                    .map(|dyn_img| {
-                                        let rgba = dyn_img.to_rgba8();
-                                        let (w, h) = rgba.dimensions();
-                                        (w, h, rgba_to_bgra(rgba.into_raw()))
-                                    })
+                                decode_image_path_rgba(&path)
+                                    .map(|(w, h, rgba)| (w, h, rgba_to_bgra(rgba)))
                                     .map_err(|e| format!("Failed to decode image: {e}"))
                             }
                         })
@@ -5160,12 +5236,8 @@ impl LocalViewApp {
                             cx.spawn(async move |this2, cx2| {
                                 let decode_result = cx2
                                     .background_spawn(async move {
-                                        decode_image_path_limited(&temp_path)
-                                            .map(|dyn_img| {
-                                                let rgba = dyn_img.to_rgba8();
-                                                let (w, h) = rgba.dimensions();
-                                                (w, h, rgba_to_bgra(rgba.into_raw()))
-                                            })
+                                        decode_image_path_rgba(&temp_path)
+                                            .map(|(w, h, rgba)| (w, h, rgba_to_bgra(rgba)))
                                             .map_err(|e| format!("Failed to decode image: {e}"))
                                     })
                                     .await;
@@ -11630,7 +11702,7 @@ impl LocalViewApp {
                                 div()
                                     .text_xs()
                                     .text_color(paint(pal().muted))
-                                    .child("Rescan to pick up new, changed or removed files."),
+                                    .child("Added folders are watched automatically; use Rescan to refresh manually."),
                             ),
                     )
                     .child(

@@ -11,6 +11,8 @@ serde.workspace = true
 serde_json.workspace = true
 rusqlite = { version = "0.44", features = ["bundled"] }
 walkdir = "3"
+rayon = "1"
+zeroize = "1"
 chrono = { version = "0.4", features = ["serde"] }
 kamadak-exif = "0.6"
 imagesize = "0.15"

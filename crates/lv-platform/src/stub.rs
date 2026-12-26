@@ -15,18 +15,20 @@ fn run_output(cmd: &mut Command) -> Option<String> {
 pub fn extract_thumbnail(path: &Path, max_dim: u32) -> Result<BitmapFrame> {
     let img = image::open(path)
         .with_context(|| format!("failed to decode thumbnail source {}", path.display()))?;
-    let max_dim = max_dim.max(16);
-    let thumb = img.thumbnail(max_dim, max_dim).to_rgba8();
-    let (w, h) = thumb.dimensions();
-    let mut bgra = thumb.into_raw();
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut bgra = rgba.into_raw();
     for px in bgra.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
-    Ok(BitmapFrame {
-        width: w,
-        height: h,
-        bgra,
-    })
+    crate::resize_bitmap_frame(
+        BitmapFrame {
+            width: w,
+            height: h,
+            bgra,
+        },
+        max_dim,
+    )
 }
 
 fn has_tool(name: &str) -> bool {
