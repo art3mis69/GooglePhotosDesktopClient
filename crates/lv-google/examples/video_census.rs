@@ -15,7 +15,9 @@ fn main() -> anyhow::Result<()> {
     let items = client.list_all()?;
     let videos: Vec<_> = items
         .into_iter()
-        .filter(|i| i.is_video && (needle.is_empty() || i.display_name().to_lowercase().contains(&needle)))
+        .filter(|i| {
+            i.is_video && (needle.is_empty() || i.display_name().to_lowercase().contains(&needle))
+        })
         .collect();
     println!("videos: {}", videos.len());
     let mut heights: BTreeMap<u32, usize> = BTreeMap::new();

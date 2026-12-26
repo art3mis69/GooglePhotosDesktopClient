@@ -9,7 +9,9 @@ use lv_google::GphotosClient;
 use std::collections::HashMap;
 
 fn main() -> Result<()> {
-    let arg = std::env::args().nth(1).expect("usage: probe_albums <auth-file>");
+    let arg = std::env::args()
+        .nth(1)
+        .expect("usage: probe_albums <auth-file>");
     let raw = std::fs::read_to_string(&arg)?.trim().to_string();
     let mut client = lv_google::mobile_client::MobileClient::new(&raw)?;
     let albums = client.list_albums()?;
@@ -32,7 +34,10 @@ fn main() -> Result<()> {
     let mut matched_items = 0usize;
     let mut matched_albums = 0usize;
     for a in albums.iter().take(12) {
-        let n = by_collection.get(a.media_key.as_str()).copied().unwrap_or(0);
+        let n = by_collection
+            .get(a.media_key.as_str())
+            .copied()
+            .unwrap_or(0);
         println!(
             "  - {:?} count={} mapped={} cover={} ts={}",
             a.title,
@@ -48,6 +53,9 @@ fn main() -> Result<()> {
             matched_items += *n;
         }
     }
-    println!("matched albums: {matched_albums}/{} items={matched_items}", albums.len());
+    println!(
+        "matched albums: {matched_albums}/{} items={matched_items}",
+        albums.len()
+    );
     Ok(())
 }

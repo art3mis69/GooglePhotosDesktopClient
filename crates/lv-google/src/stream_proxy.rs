@@ -39,6 +39,12 @@ const CHUNK_SIZE: usize = 64 * 1024;
 const DASH_PREFETCH: usize = 4;
 /// Parallel requests used to discover segment sizes of non-range renditions.
 const SQ_PROBE_WORKERS: usize = 6;
+/// Maximum size of one single-file segment that a probe may buffer in memory.
+const SQ_PROBE_MAX_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum total size of probe bodies cached for one DASH playback session.
+const SQ_CACHE_MAX_BYTES: usize = 192 * 1024 * 1024;
+
+type SqBodyCache = Mutex<(std::collections::HashMap<String, bytes::Bytes>, usize)>;
 
 #[derive(Default)]
 struct Progress {
@@ -84,6 +90,7 @@ struct Shared {
     progress: Mutex<Progress>,
     cond: Condvar,
     stop: AtomicBool,
+    connections: AtomicUsize,
 }
 
 /// A running local streaming proxy. Drop it to stop the download and remove the
@@ -122,7 +129,11 @@ pub fn dash_video_variants(manifest: &str) -> Result<Vec<DashVideoVariant>> {
             bandwidth: r.bandwidth,
         })
         .collect();
-    out.sort_by(|a, b| b.height.cmp(&a.height).then_with(|| b.bandwidth.cmp(&a.bandwidth)));
+    out.sort_by(|a, b| {
+        b.height
+            .cmp(&a.height)
+            .then_with(|| b.bandwidth.cmp(&a.bandwidth))
+    });
     out.dedup_by(|a, b| a.height == b.height && a.bandwidth == b.bandwidth);
     Ok(out)
 }
@@ -132,89 +143,6 @@ pub fn dash_video_variants(manifest: &str) -> Result<Vec<DashVideoVariant>> {
 pub fn pick_video_height(manifest: &str, target_height: u32) -> Option<u32> {
     let mpd = DashManifest::parse(manifest).ok()?;
     mpd.pick_video(target_height).map(|r| r.height)
-}
-
-/// Safety multiplier applied to measured download speed when translating it
-/// into a rendition choice. Google's declared DASH `bandwidth` is roughly a
-/// peak figure (~3-4× the average bitrate actually served), so a rendition
-/// fits when its declared bandwidth is within `measured * headroom`.
-pub const AUTO_SPEED_HEADROOM: f64 = 2.5;
-
-/// Pick the video height for Auto quality from a measured download speed
-/// (`None` falls back to `fallback_target`).
-pub fn auto_pick_height(
-    variants: &[DashVideoVariant],
-    measured_mbps: Option<f64>,
-    fallback_target: u32,
-) -> u32 {
-    if variants.is_empty() {
-        return fallback_target;
-    }
-    if let Some(mbps) = measured_mbps.filter(|m| m.is_finite() && *m > 0.0) {
-        let budget = mbps * AUTO_SPEED_HEADROOM;
-        if let Some(best) = variants
-            .iter()
-            .filter(|v| (v.bandwidth as f64 / 1_000_000.0) <= budget)
-            .max_by_key(|v| (v.height, v.bandwidth))
-        {
-            return best.height;
-        }
-        // Even the lightest rendition exceeds the budget: use the lowest.
-        return variants
-            .iter()
-            .map(|v| v.height)
-            .min()
-            .unwrap_or(fallback_target);
-    }
-    fallback_target
-}
-
-/// Estimate download throughput (megabits/sec) by reading up to 512 KB from
-/// the first segment of the manifest's preferred video rendition.
-pub fn measure_network_mbps(manifest: &str) -> Option<f64> {
-    let mpd = DashManifest::parse(manifest).ok()?;
-    let rep = mpd.pick_video(0)?;
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(SEGMENT_USER_AGENT)
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .ok()?;
-    // Read across several segments: a single segment can be as small as a few
-    // dozen KB (e.g. the first segment of a long video), which used to make
-    // the estimate wildly low and pick a slow low-resolution rendition.
-    const SPEED_TEST_BYTES: usize = 768 * 1024;
-    let t0 = std::time::Instant::now();
-    let mut read_total = 0usize;
-    // Prefer the largest of the first few segments so one transfer dominates
-    // instead of paying per-request latency across many tiny ones.
-    let mut order: Vec<usize> = (0..rep.seg_urls.len().min(24)).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(rep.seg_lens.get(i).copied().unwrap_or(0)));
-    for i in order {
-        let url = &rep.seg_urls[i];
-        let Ok(resp) = client.get(url).send() else { break };
-        if !resp.status().is_success() {
-            break;
-        }
-        let Ok(body) = resp.bytes() else { break };
-        read_total += body.len();
-        if read_total >= SPEED_TEST_BYTES || t0.elapsed() > Duration::from_secs(8) {
-            break;
-        }
-    }
-    let elapsed = t0.elapsed().as_secs_f64();
-    if read_total < 32 * 1024 || elapsed <= 0.0 {
-        return None;
-    }
-    // Discount a small constant for TLS/request setup so fast connections are
-    // not underestimated too badly.
-    let transfer_time = (elapsed - 0.05).max(0.02);
-    let mbps = (read_total as f64 * 8.0 / transfer_time) / 1_000_000.0;
-    if mbps.is_finite() && mbps > 0.0 {
-        Some(mbps)
-    } else {
-        None
-    }
 }
 
 impl StreamProxy {
@@ -227,7 +155,9 @@ impl StreamProxy {
     /// Like [`StreamProxy::start`], but creates the temp file in `temp_dir`
     /// (defaults to the system temp directory when `None`).
     pub fn start_in(source: HttpSource, temp_dir: Option<&Path>) -> Result<Self> {
+        crate::validate_google_url(&source.url).context("refusing untrusted stream source URL")?;
         let (shared, temp_path) = setup_shared(temp_dir)?;
+        let mut guard = StartupTempGuard::new(temp_path.clone());
         let dl_shared = Arc::clone(&shared);
         let dl_path = temp_path.clone();
         let download_thread = thread::Builder::new()
@@ -237,7 +167,9 @@ impl StreamProxy {
                 finish_download(&dl_shared, result);
             })
             .context("failed to spawn stream downloader")?;
-        Self::finish_setup(shared, temp_path, download_thread, 0, 0)
+        let proxy = Self::finish_setup(shared, temp_path, download_thread, 0, 0)?;
+        guard.disarm();
+        Ok(proxy)
     }
 
     /// Start a DASH streaming session from a manifest returned by
@@ -275,10 +207,15 @@ impl StreamProxy {
         }
 
         let client = segment_client()?;
+        // Probe bodies are owned by this playback session, so a failed start
+        // or closed proxy releases them immediately instead of retaining a
+        // process-wide cache.
+        let sq_cache: Arc<SqBodyCache> =
+            Arc::new(Mutex::new((std::collections::HashMap::new(), 0)));
         // Resolve segment sizes first (non-range "sq" renditions need a probe).
-        let video_lens = resolve_seg_lens(&client, video)?;
+        let video_lens = resolve_seg_lens(&client, video, &sq_cache)?;
         let audio_lens = match audio {
-            Some(a) => Some(resolve_seg_lens(&client, a)?),
+            Some(a) => Some(resolve_seg_lens(&client, a, &sq_cache)?),
             None => None,
         };
 
@@ -297,17 +234,27 @@ impl StreamProxy {
         if chunks.is_empty() {
             bail!("DASH manifest contains no segments");
         }
-        let total = init.len() as u64 + chunks.iter().map(|c| c.expected_len).sum::<u64>();
+        let total = chunks
+            .iter()
+            .try_fold(init.len() as u64, |acc, c| acc.checked_add(c.expected_len))
+            .ok_or_else(|| anyhow::anyhow!("DASH stream size overflow"))?;
+        if total > 100 * 1024 * 1024 * 1024 {
+            bail!("DASH stream is unreasonably large");
+        }
 
         // Byte range of every chunk in the assembled file.
         let mut bounds = Vec::with_capacity(chunks.len());
         let mut off = init.len() as u64;
         for c in &chunks {
-            bounds.push((off, off + c.expected_len));
-            off += c.expected_len;
+            let end = off
+                .checked_add(c.expected_len)
+                .ok_or_else(|| anyhow::anyhow!("DASH chunk offset overflow"))?;
+            bounds.push((off, end));
+            off = end;
         }
 
         let (shared, temp_path) = setup_shared(temp_dir)?;
+        let mut guard = StartupTempGuard::new(temp_path.clone());
         {
             let mut f = OpenOptions::new().write(true).open(&temp_path)?;
             // Mark the preallocated file sparse before writing. Without this,
@@ -326,14 +273,23 @@ impl StreamProxy {
         }
         let dl_shared = Arc::clone(&shared);
         let dl_path = temp_path.clone();
+        let dl_cache = Arc::clone(&sq_cache);
         let download_thread = thread::Builder::new()
             .name("lv-dash-dl".into())
             .spawn(move || {
-                let result = dash_download_loop(&dl_shared, &dl_path, &chunks, &bounds);
+                let result = dash_download_loop(&dl_shared, &dl_path, &chunks, &bounds, dl_cache);
                 finish_download(&dl_shared, result);
             })
             .context("failed to spawn DASH downloader")?;
-        Self::finish_setup(shared, temp_path, download_thread, video.width, video.height)
+        let proxy = Self::finish_setup(
+            shared,
+            temp_path,
+            download_thread,
+            video.width,
+            video.height,
+        )?;
+        guard.disarm();
+        Ok(proxy)
     }
 
     fn finish_setup(
@@ -343,19 +299,40 @@ impl StreamProxy {
         video_width: u32,
         video_height: u32,
     ) -> Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).context("failed to bind stream proxy")?;
-        let port = listener.local_addr()?.port();
-        listener
-            .set_nonblocking(true)
-            .context("failed to configure stream proxy listener")?;
-        let url_path = format!("/v/{}.mp4", crate::random_token(16)?);
+        let prepared = (|| -> Result<(TcpListener, u16, String)> {
+            let listener =
+                TcpListener::bind(("127.0.0.1", 0)).context("failed to bind stream proxy")?;
+            let port = listener.local_addr()?.port();
+            listener
+                .set_nonblocking(true)
+                .context("failed to configure stream proxy listener")?;
+            let url_path = format!("/v/{}.mp4", crate::random_token(16)?);
+            Ok((listener, port, url_path))
+        })();
+        let (listener, port, url_path) = match prepared {
+            Ok(v) => v,
+            Err(e) => {
+                shared.stop.store(true, Ordering::SeqCst);
+                shared.cond.notify_all();
+                let _ = download_thread.join();
+                return Err(e);
+            }
+        };
         let acc_shared = Arc::clone(&shared);
         let acc_path = temp_path.clone();
         let expected_path: Arc<str> = Arc::from(url_path.as_str());
-        let listener_thread = thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("lv-stream-http".into())
-            .spawn(move || accept_loop(listener, acc_shared, acc_path, expected_path, port))
-            .context("failed to spawn stream proxy listener")?;
+            .spawn(move || accept_loop(listener, acc_shared, acc_path, expected_path, port));
+        let listener_thread = match spawned {
+            Ok(t) => t,
+            Err(e) => {
+                shared.stop.store(true, Ordering::SeqCst);
+                shared.cond.notify_all();
+                let _ = download_thread.join();
+                return Err(e).context("failed to spawn stream proxy listener");
+            }
+        };
         Ok(Self {
             shared,
             port,
@@ -407,13 +384,43 @@ impl StreamProxy {
             p.error.get_or_insert_with(|| "stream stopped".into());
         }
         self.shared.cond.notify_all();
-        if let Some(t) = self.listener_thread.take() {
-            let _ = t.join();
+        // Never block the UI thread joining network workers; clean up in the
+        // background. Startup stale-temp cleanup is a fallback if the process
+        // exits before the cleanup thread finishes.
+        let listener = self.listener_thread.take();
+        let downloader = self.download_thread.take();
+        let path = self.temp_path.clone();
+        let fallback_path = self.temp_path.clone();
+        let cleanup_shared = Arc::clone(&self.shared);
+        let spawned = thread::Builder::new()
+            .name("lv-stream-cleanup".into())
+            .spawn(move || {
+                if let Some(t) = listener {
+                    let _ = t.join();
+                }
+                if let Some(t) = downloader {
+                    let _ = t.join();
+                }
+                // Socket writes can block for up to 30s; wait long enough for
+                // handlers to observe `stop` and release the temp file handle.
+                wait_for_connections(&cleanup_shared, Duration::from_secs(35));
+                remove_temp_with_retry(&path);
+            });
+        if spawned.is_err() {
+            remove_temp_with_retry(&fallback_path);
         }
-        if let Some(t) = self.download_thread.take() {
-            let _ = t.join();
+    }
+}
+
+/// Wait briefly for in-flight local HTTP handlers to release the temp file
+/// before trying to delete it. Handlers observe `stop` and exit promptly.
+fn wait_for_connections(shared: &Shared, timeout: Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    while shared.connections.load(Ordering::SeqCst) != 0 {
+        if std::time::Instant::now() >= deadline {
+            break;
         }
-        remove_temp_with_retry(&self.temp_path);
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -432,6 +439,28 @@ fn remove_temp_with_retry(path: &Path) {
 impl Drop for StreamProxy {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+struct StartupTempGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl StartupTempGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StartupTempGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            remove_temp_with_retry(&self.path);
+        }
     }
 }
 
@@ -463,9 +492,9 @@ fn setup_shared(temp_dir: Option<&Path>) -> Result<(Arc<Shared>, PathBuf)> {
             match opts.open(&path) {
                 Ok(f) => Some(Ok((path, f))),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
-                Err(e) => Some(Err(e).with_context(|| {
-                    format!("failed to create {}", path.display())
-                })),
+                Err(e) => {
+                    Some(Err(e).with_context(|| format!("failed to create {}", path.display())))
+                }
             }
         })
         .transpose()?
@@ -474,6 +503,7 @@ fn setup_shared(temp_dir: Option<&Path>) -> Result<(Arc<Shared>, PathBuf)> {
         progress: Mutex::new(Progress::default()),
         cond: Condvar::new(),
         stop: AtomicBool::new(false),
+        connections: AtomicUsize::new(0),
     });
     Ok((shared, temp_path))
 }
@@ -504,32 +534,35 @@ fn finish_download(shared: &Shared, result: Result<()>) {
 // ---------------------------------------------------------------------------
 
 fn download_impl(shared: &Shared, path: &std::path::Path, source: &HttpSource) -> Result<()> {
-    let client = reqwest::blocking::Client::builder()
+    let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(PROXY_USER_AGENT)
-        .connect_timeout(Duration::from_secs(20))
+        .http_status_as_error(false)
+        .https_only(true)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .timeout_per_write(Some(Duration::from_secs(30)))
         .build()
-        .context("failed to build streaming HTTP client")?;
-    let mut req = client.get(&source.url);
-    for (name, value) in &source.headers {
-        req = req.header(name.as_str(), value.as_str());
-    }
-    let mut resp = req.send().context("stream download request failed")?;
-    let status = resp.status();
-    if !status.is_success() {
+        .into();
+    let resp = crate::get_url_with_redirects(&agent, &source.url, &source.headers, true)
+        .context("stream download request failed")?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
         bail!("stream download failed: HTTP {status}");
     }
     let total = resp
         .headers()
-        .get(reqwest::header::CONTENT_LENGTH)
+        .get("content-length")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .or_else(|| resp.content_length());
+        .and_then(|s| s.trim().parse::<u64>().ok());
     {
         let mut p = shared.progress.lock().unwrap();
         p.total = total;
     }
     shared.cond.notify_all();
 
+    let mut reader = resp.into_body().into_reader();
     let mut file = OpenOptions::new()
         .write(true)
         .open(path)
@@ -539,11 +572,12 @@ fn download_impl(shared: &Shared, path: &std::path::Path, source: &HttpSource) -
         if shared.stop.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let n = resp.read(&mut buf).context("stream read failed")?;
+        let n = reader.read(&mut buf).context("stream read failed")?;
         if n == 0 {
             break;
         }
-        file.write_all(&buf[..n]).context("stream temp write failed")?;
+        file.write_all(&buf[..n])
+            .context("stream temp write failed")?;
         {
             let mut p = shared.progress.lock().unwrap();
             p.downloaded += n as u64;
@@ -551,6 +585,12 @@ fn download_impl(shared: &Shared, path: &std::path::Path, source: &HttpSource) -
         shared.cond.notify_all();
     }
     let _ = file.flush();
+    if let Some(expected) = total {
+        let actual = shared.progress.lock().unwrap().downloaded;
+        if actual != expected {
+            bail!("stream download ended early ({actual} of {expected} bytes)");
+        }
+    }
     Ok(())
 }
 
@@ -663,7 +703,9 @@ fn sq_segment_dur_ms(media: &str) -> Option<u64> {
         return None;
     }
     let rest = after_seq.strip_prefix("dur/")?;
-    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(rest.len());
     let secs: f64 = rest[..end].parse().ok()?;
     if secs.is_finite() && secs > 0.0 {
         Some((secs * 1000.0).round() as u64)
@@ -681,7 +723,7 @@ fn synth_timeline(seg_urls: &[String]) -> Vec<TimelineEntry> {
         for url in seg_urls {
             let dur = sq_segment_dur_ms(url)?;
             out.push(TimelineEntry { start, dur });
-            start += dur;
+            start = start.saturating_add(dur);
         }
         Some(out)
     };
@@ -707,16 +749,21 @@ fn parse_timeline(block: &str, timescale: u64, max_entries: usize) -> Vec<Timeli
         if d == 0 {
             continue;
         }
-        for k in 0..=r.min(max_entries as u64) {
+        let repeat = r
+            .min(max_entries.saturating_sub(1) as u64)
+            .saturating_add(1);
+        let dur = d.saturating_mul(1000) / ts;
+        for k in 0..repeat {
+            let off = k.saturating_mul(d);
             out.push(TimelineEntry {
-                start: (start + k * d) * 1000 / ts,
-                dur: d * 1000 / ts,
+                start: start.saturating_add(off).saturating_mul(1000) / ts,
+                dur,
             });
             if out.len() >= max_entries {
                 break;
             }
         }
-        prev_end = start + (r + 1) * d;
+        prev_end = start.saturating_add(repeat.saturating_mul(d));
     }
     out
 }
@@ -729,7 +776,7 @@ fn range_len(rel: &str) -> Option<u64> {
     if end < start {
         return None;
     }
-    Some(end - start + 1)
+    end.checked_sub(start)?.checked_add(1)
 }
 
 impl DashManifest {
@@ -751,22 +798,26 @@ impl DashManifest {
             let mime = attr(aset_tag, "mimeType").unwrap_or("").to_string();
             // The adaptation-set body ends at </AdaptationSet>.
             let after_tag = &after[tag_end..];
-            let body = after_tag.split("</AdaptationSet>").next().unwrap_or(after_tag);
+            let body = after_tag
+                .split("</AdaptationSet>")
+                .next()
+                .unwrap_or(after_tag);
             // Google's DASH manifests put a shared <SegmentList> (with the
             // <SegmentTimeline>) on the <AdaptationSet>, before the
             // <Representation> elements; representations only carry their
             // BaseURL, Initialization and SegmentURLs.
             let aset_header = body.split("<Representation").next().unwrap_or("");
-            let shared_timeline: Option<(String, u64)> = aset_header
-                .split("<SegmentList")
-                .nth(1)
-                .and_then(|s| {
+            let shared_timeline: Option<(String, u64)> =
+                aset_header.split("<SegmentList").nth(1).and_then(|s| {
                     let tag_end = s.find('>')?;
                     let timescale: u64 = attr(&s[..tag_end], "timescale")
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(1000);
                     let list_body = &s[tag_end + 1..];
-                    let list_body = list_body.split("</SegmentList>").next().unwrap_or(list_body);
+                    let list_body = list_body
+                        .split("</SegmentList>")
+                        .next()
+                        .unwrap_or(list_body);
                     let tl = list_body.split("<SegmentTimeline>").nth(1)?;
                     let tl = tl.split("</SegmentTimeline>").next().unwrap_or(tl);
                     Some((tl.to_string(), timescale))
@@ -783,9 +834,15 @@ impl DashManifest {
                     .next()
                     .unwrap_or(r_body_full);
                 let id = attr(rep_tag, "id").unwrap_or("").to_string();
-                let width: u32 = attr(rep_tag, "width").and_then(|v| v.parse().ok()).unwrap_or(0);
-                let height: u32 = attr(rep_tag, "height").and_then(|v| v.parse().ok()).unwrap_or(0);
-                let bandwidth: u64 = attr(rep_tag, "bandwidth").and_then(|v| v.parse().ok()).unwrap_or(0);
+                let width: u32 = attr(rep_tag, "width")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let height: u32 = attr(rep_tag, "height")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let bandwidth: u64 = attr(rep_tag, "bandwidth")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
                 let base_url = r_body
                     .split("<BaseURL>")
                     .nth(1)
@@ -842,11 +899,11 @@ impl DashManifest {
                 } else {
                     Vec::new()
                 };
-                if timeline.is_empty() {
-                    if let Some((ref tl, ts)) = shared_timeline {
-                        let n = seg_urls.len().max(1);
-                        timeline = parse_timeline(tl, ts, n);
-                    }
+                if timeline.is_empty()
+                    && let Some((ref tl, ts)) = shared_timeline
+                {
+                    let n = seg_urls.len().max(1);
+                    timeline = parse_timeline(tl, ts, n);
                 }
                 // Only single-file ("sq") renditions carry durations in their
                 // segment URLs; range-addressed segments get their timing from
@@ -881,14 +938,17 @@ impl DashManifest {
     }
 
     fn pick_video(&self, target_height: u32) -> Option<&DashRep> {
-        let target = if target_height == 0 { 720 } else { target_height };
-        self.usable_video_reps()
-            .min_by_key(|r| {
-                let h = if r.height == 0 { 1080 } else { r.height };
-                let diff = (h as i64 - target as i64).unsigned_abs();
-                // Prefer not exceeding the target when equally close.
-                (diff, h > target)
-            })
+        let target = if target_height == 0 {
+            720
+        } else {
+            target_height
+        };
+        self.usable_video_reps().min_by_key(|r| {
+            let h = if r.height == 0 { 1080 } else { r.height };
+            let diff = (h as i64 - target as i64).unsigned_abs();
+            // Prefer not exceeding the target when equally close.
+            (diff, h > target)
+        })
     }
 
     /// Video renditions that can start playing immediately: byte-range
@@ -903,9 +963,7 @@ impl DashManifest {
             .any(|r| r.is_video() && r.is_streamable() && r.range_addressed);
         self.reps
             .iter()
-            .filter(move |r| {
-                r.is_video() && r.is_streamable() && (!any_range || r.range_addressed)
-            })
+            .filter(move |r| r.is_video() && r.is_streamable() && (!any_range || r.range_addressed))
     }
 
     fn pick_audio(&self) -> Option<&DashRep> {
@@ -971,18 +1029,26 @@ fn build_chunk_plan(
         });
         // Append the audio fragments covering the same time span as video
         // fragment i (so audio stays only a few seconds behind video).
-        let audio_until = if !video.timeline.is_empty() && !audio.timeline.is_empty() && i < video.timeline.len() {
-            let v = &video.timeline[i];
-            let vend = v.start + v.dur;
-            // Find the first audio segment whose start >= vend.
-            let mut j = next_audio;
-            while j < na && audio.timeline.get(j).map(|a| a.start < vend).unwrap_or(false) {
-                j += 1;
-            }
-            j
-        } else {
-            ((i + 1) * na) / nv.max(1)
-        };
+        let audio_until =
+            if !video.timeline.is_empty() && !audio.timeline.is_empty() && i < video.timeline.len()
+            {
+                let v = &video.timeline[i];
+                let vend = v.start + v.dur;
+                // Find the first audio segment whose start >= vend.
+                let mut j = next_audio;
+                while j < na
+                    && audio
+                        .timeline
+                        .get(j)
+                        .map(|a| a.start < vend)
+                        .unwrap_or(false)
+                {
+                    j += 1;
+                }
+                j
+            } else {
+                ((i + 1) * na) / nv.max(1)
+            };
         while next_audio < audio_until && next_audio < na {
             aseq += 1;
             chunks.push(Chunk {
@@ -1015,47 +1081,66 @@ fn build_chunk_plan(
 /// process-wide cache so the streaming downloader serves them from memory
 /// instead of fetching them a second time. A handful of keep-alive workers are
 /// used (more parallel connections make Googlevideo answer 401).
-fn resolve_seg_lens(client: &reqwest::blocking::Client, rep: &DashRep) -> Result<Vec<u64>> {
+fn resolve_seg_lens(
+    client: &reqwest::blocking::Client,
+    rep: &DashRep,
+    cache: &SqBodyCache,
+) -> Result<Vec<u64>> {
     if rep.range_addressed {
         return Ok(rep.seg_lens.clone());
     }
     let n = rep.seg_urls.len();
     let out: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(0)).collect();
     for (i, url) in rep.seg_urls.iter().enumerate() {
-        if let Some(body) = sq_cache_get(url) {
+        if let Some(body) = sq_cache_get(cache, url) {
             out[i].store(body.len() as u64, Ordering::Relaxed);
         }
     }
-    let pending = out.iter().filter(|a| a.load(Ordering::Relaxed) == 0).count();
+    let pending = out
+        .iter()
+        .filter(|a| a.load(Ordering::Relaxed) == 0)
+        .count();
     if pending > 0 {
         let debug = std::env::var_os("LV_STREAM_DEBUG").is_some();
         let t0 = std::time::Instant::now();
         let next = AtomicUsize::new(0);
-        let workers = pending.min(SQ_PROBE_WORKERS).max(1);
+        let workers = pending.clamp(1, SQ_PROBE_WORKERS);
         thread::scope(|scope| {
             for _ in 0..workers {
-                scope.spawn(|| loop {
-                    let idx = next.fetch_add(1, Ordering::Relaxed);
-                    if idx >= n {
-                        break;
-                    }
-                    if out[idx].load(Ordering::Relaxed) != 0 {
-                        continue;
-                    }
-                    if let Ok(body) = fetch_segment_body(client, &rep.seg_urls[idx], 3) {
-                        out[idx].store(body.len() as u64, Ordering::Relaxed);
-                        sq_cache_put(&rep.seg_urls[idx], body);
+                scope.spawn(|| {
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= n {
+                            break;
+                        }
+                        if out[idx].load(Ordering::Relaxed) != 0 {
+                            continue;
+                        }
+                        if let Ok(body) = fetch_segment_body_limited(
+                            client,
+                            &rep.seg_urls[idx],
+                            3,
+                            SQ_PROBE_MAX_SEGMENT_BYTES,
+                        ) {
+                            out[idx].store(body.len() as u64, Ordering::Relaxed);
+                            sq_cache_put(cache, &rep.seg_urls[idx], body);
+                        }
                     }
                 });
             }
         });
         // Second pass: retry any missing segment sequentially (gentler on rate limits).
         for i in 0..n {
-            if out[i].load(Ordering::Relaxed) == 0 {
-                if let Ok(body) = fetch_segment_body(client, &rep.seg_urls[i], 4) {
-                    out[i].store(body.len() as u64, Ordering::Relaxed);
-                    sq_cache_put(&rep.seg_urls[i], body);
-                }
+            if out[i].load(Ordering::Relaxed) == 0
+                && let Ok(body) = fetch_segment_body_limited(
+                    client,
+                    &rep.seg_urls[i],
+                    4,
+                    SQ_PROBE_MAX_SEGMENT_BYTES,
+                )
+            {
+                out[i].store(body.len() as u64, Ordering::Relaxed);
+                sq_cache_put(cache, &rep.seg_urls[i], body);
             }
         }
         if debug {
@@ -1067,7 +1152,7 @@ fn resolve_seg_lens(client: &reqwest::blocking::Client, rep: &DashRep) -> Result
         }
     }
     let lens: Vec<u64> = out.iter().map(|a| a.load(Ordering::Relaxed)).collect();
-    if lens.iter().any(|&l| l == 0) {
+    if lens.contains(&0) {
         let missing: Vec<usize> = lens
             .iter()
             .enumerate()
@@ -1084,21 +1169,45 @@ fn resolve_seg_lens(client: &reqwest::blocking::Client, rep: &DashRep) -> Result
     Ok(lens)
 }
 
-/// Download one single-file segment completely; its byte length is the segment size.
-fn fetch_segment_body(
+/// Download one single-file segment completely, with a hard memory limit.
+fn fetch_segment_body_limited(
     client: &reqwest::blocking::Client,
     url: &str,
     attempts: usize,
+    max_bytes: u64,
 ) -> Result<bytes::Bytes> {
+    crate::validate_google_url(url).context("refusing untrusted segment URL")?;
     let mut last_err: Option<anyhow::Error> = None;
     for attempt in 0..attempts.max(1) {
         match client.get(url).send() {
             Ok(resp) => {
                 let status = resp.status();
                 if status.is_success() {
-                    match resp.bytes() {
-                        Ok(b) if !b.is_empty() => return Ok(b),
-                        Ok(_) => last_err = Some(anyhow::anyhow!("empty segment body")),
+                    if let Some(len) = resp.content_length()
+                        && len > max_bytes
+                    {
+                        last_err = Some(anyhow::anyhow!(
+                            "segment is too large to probe ({len} bytes, limit {max_bytes})"
+                        ));
+                        if attempt + 1 < attempts.max(1) {
+                            thread::sleep(Duration::from_millis(150 * (attempt as u64 + 1)));
+                        }
+                        continue;
+                    }
+                    let mut body = Vec::new();
+                    match resp
+                        .take(max_bytes.saturating_add(1))
+                        .read_to_end(&mut body)
+                    {
+                        Ok(_) if body.len() as u64 > max_bytes => {
+                            last_err = Some(anyhow::anyhow!(
+                                "segment exceeds probe limit of {max_bytes} bytes"
+                            ));
+                        }
+                        Ok(_) if body.is_empty() => {
+                            last_err = Some(anyhow::anyhow!("empty segment body"));
+                        }
+                        Ok(_) => return Ok(bytes::Bytes::from(body)),
                         Err(e) => last_err = Some(anyhow::anyhow!("body read failed: {e}")),
                     }
                 } else {
@@ -1114,25 +1223,17 @@ fn fetch_segment_body(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("segment fetch failed")))
 }
 
-/// Cache of already-downloaded single-file segments (URL -> bytes).
-type SqBodyCache = Mutex<(std::collections::HashMap<String, bytes::Bytes>, usize)>;
-
-const SQ_CACHE_MAX_BYTES: usize = 192 * 1024 * 1024;
-
-fn sq_body_cache() -> &'static SqBodyCache {
-    static CACHE: std::sync::OnceLock<SqBodyCache> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new((std::collections::HashMap::new(), 0)))
-}
-
-fn sq_cache_get(url: &str) -> Option<bytes::Bytes> {
-    sq_body_cache()
+/// Cache of already-downloaded single-file segments (URL -> bytes), scoped to
+/// a single DASH playback session.
+fn sq_cache_get(cache: &SqBodyCache, url: &str) -> Option<bytes::Bytes> {
+    cache
         .lock()
         .ok()
         .and_then(|guard| guard.0.get(url).cloned())
 }
 
-fn sq_cache_put(url: &str, body: bytes::Bytes) {
-    if let Ok(mut guard) = sq_body_cache().lock() {
+fn sq_cache_put(cache: &SqBodyCache, url: &str, body: bytes::Bytes) {
+    if let Ok(mut guard) = cache.lock() {
         if body.len() > SQ_CACHE_MAX_BYTES {
             return;
         }
@@ -1153,27 +1254,41 @@ fn sq_cache_put(url: &str, body: bytes::Bytes) {
 fn top_boxes(data: &[u8]) -> Vec<([u8; 4], usize, usize)> {
     let mut out = Vec::new();
     let mut pos = 0usize;
-    while pos + 8 <= data.len() {
-        let size32 = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+    while pos.checked_add(8).is_some_and(|p| p <= data.len()) {
+        let size32 =
+            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
         let mut typ = [0u8; 4];
         typ.copy_from_slice(&data[pos + 4..pos + 8]);
         let (size, header) = if size32 == 1 {
-            if pos + 16 > data.len() {
+            let Some(hdr_end) = pos.checked_add(16) else {
+                break;
+            };
+            if hdr_end > data.len() {
                 break;
             }
             let mut s = [0u8; 8];
             s.copy_from_slice(&data[pos + 8..pos + 16]);
-            (u64::from_be_bytes(s) as usize, 16)
+            let size64 = u64::from_be_bytes(s);
+            if size64 > usize::MAX as u64 {
+                break;
+            }
+            (size64 as usize, 16usize)
         } else if size32 == 0 {
             (data.len() - pos, 8)
         } else {
             (size32, 8)
         };
-        if size < header || pos + size > data.len() {
+        if size < header {
             break;
         }
-        out.push((typ, pos, pos + size));
-        pos += size;
+        let Some(end) = pos.checked_add(size) else {
+            break;
+        };
+        if end > data.len() {
+            break;
+        }
+        out.push((typ, pos, end));
+        pos = end;
     }
     out
 }
@@ -1210,7 +1325,8 @@ fn child_boxes(data: &[u8]) -> Vec<([u8; 4], usize, usize)> {
     }
     top_boxes(&data[header..])
         .into_iter()
-        .map(|(t, s, e)| (t, s + header, e + header))
+        .filter_map(|(t, s, e)| Some((t, s.checked_add(header)?, e.checked_add(header)?)))
+        .filter(|(_, s, e)| *s <= data.len() && *e <= data.len())
         .collect()
 }
 
@@ -1242,7 +1358,11 @@ fn patch_tkhd_track_id(trak: &mut [u8], track_id: u32) {
     for (t, s, _e) in child_boxes(trak) {
         if &t == b"tkhd" && s + 8 + 4 + 4 <= trak.len() {
             let version = trak[s + 8];
-            let off = if version == 1 { s + 8 + 4 + 16 } else { s + 8 + 4 + 8 };
+            let off = if version == 1 {
+                s + 8 + 4 + 16
+            } else {
+                s + 8 + 4 + 8
+            };
             write_be32(trak, off, track_id);
         }
     }
@@ -1399,16 +1519,14 @@ fn patch_mvhd_duration(mvhd: &mut [u8], duration_ms: u64) {
         if mvhd.len() < 40 {
             return;
         }
-        let timescale =
-            u32::from_be_bytes([mvhd[28], mvhd[29], mvhd[30], mvhd[31]]) as u64;
+        let timescale = u32::from_be_bytes([mvhd[28], mvhd[29], mvhd[30], mvhd[31]]) as u64;
         if timescale == 0 {
             return;
         }
         let dur = (duration_ms as u128 * timescale as u128 / 1000) as u64;
         mvhd[32..40].copy_from_slice(&dur.to_be_bytes());
     } else {
-        let timescale =
-            u32::from_be_bytes([mvhd[20], mvhd[21], mvhd[22], mvhd[23]]) as u64;
+        let timescale = u32::from_be_bytes([mvhd[20], mvhd[21], mvhd[22], mvhd[23]]) as u64;
         if timescale == 0 {
             return;
         }
@@ -1459,32 +1577,33 @@ fn combine_init(
     // Audio trak + trex (track id 2).
     let mut audio_trak: Option<Vec<u8>> = None;
     let mut audio_trex: Option<Vec<u8>> = None;
-    if let Some(ai) = audio_init {
-        if let Some(a_moov) = find_box(ai, b"moov") {
-            let audio_movie_timescale = child_boxes(a_moov)
-                .into_iter()
-                .find(|(t, _, _)| t == b"mvhd")
-                .and_then(|(_, s, e)| mvhd_timescale(&a_moov[s..e]));
-            for (t, s, e) in child_boxes(a_moov) {
-                let raw = &a_moov[s..e];
-                if &t == b"trak" && audio_trak.is_none() {
-                    let mut trak = strip_child_boxes(raw, &[b"edts"]);
-                    patch_tkhd_track_id(&mut trak, 2);
-                    zero_mdhd_duration(&mut trak);
-                    patch_audio_trak_duration(
-                        &mut trak,
-                        duration_ms,
-                        movie_timescale,
-                        audio_movie_timescale,
-                    );
-                    audio_trak = Some(trak);
-                } else if &t == b"mvex" && audio_trex.is_none() {
-                    if let Some(trex) = find_box(raw, b"trex") {
-                        let mut trex = trex.to_vec();
-                        patch_trex_track_id(&mut trex, 2);
-                        audio_trex = Some(trex);
-                    }
-                }
+    if let Some(ai) = audio_init
+        && let Some(a_moov) = find_box(ai, b"moov")
+    {
+        let audio_movie_timescale = child_boxes(a_moov)
+            .into_iter()
+            .find(|(t, _, _)| t == b"mvhd")
+            .and_then(|(_, s, e)| mvhd_timescale(&a_moov[s..e]));
+        for (t, s, e) in child_boxes(a_moov) {
+            let raw = &a_moov[s..e];
+            if &t == b"trak" && audio_trak.is_none() {
+                let mut trak = strip_child_boxes(raw, &[b"edts"]);
+                patch_tkhd_track_id(&mut trak, 2);
+                zero_mdhd_duration(&mut trak);
+                patch_audio_trak_duration(
+                    &mut trak,
+                    duration_ms,
+                    movie_timescale,
+                    audio_movie_timescale,
+                );
+                audio_trak = Some(trak);
+            } else if &t == b"mvex"
+                && audio_trex.is_none()
+                && let Some(trex) = find_box(raw, b"trex")
+            {
+                let mut trex = trex.to_vec();
+                patch_trex_track_id(&mut trex, 2);
+                audio_trex = Some(trex);
             }
         }
     }
@@ -1609,7 +1728,7 @@ fn mark_file_sparse(file: &std::fs::File) -> std::io::Result<()> {
     let mut returned = 0u32;
     let ok = unsafe {
         DeviceIoControl(
-            file.as_raw_handle() as *mut core::ffi::c_void,
+            file.as_raw_handle(),
             FSCTL_SET_SPARSE,
             std::ptr::null_mut(),
             0,
@@ -1636,11 +1755,14 @@ fn segment_client() -> Result<reqwest::blocking::Client> {
         .user_agent(SEGMENT_USER_AGENT)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(45))
+        .redirect(crate::google_https_redirect_policy())
         .build()
         .context("failed to build segment HTTP client")
 }
 
 fn fetch_bytes(client: &reqwest::blocking::Client, url: &str, attempts: usize) -> Result<Vec<u8>> {
+    crate::validate_google_url(url).context("refusing untrusted stream URL")?;
+    const MAX_FETCH_BYTES: u64 = 256 * 1024 * 1024;
     let mut last_err = None;
     for attempt in 0..attempts.max(1) {
         match client.get(url).send() {
@@ -1649,8 +1771,12 @@ fn fetch_bytes(client: &reqwest::blocking::Client, url: &str, attempts: usize) -
                 if !status.is_success() {
                     last_err = Some(anyhow::anyhow!("HTTP {status}"));
                 } else {
-                    match resp.bytes() {
-                        Ok(b) => return Ok(b.to_vec()),
+                    let mut body = Vec::new();
+                    match resp.take(MAX_FETCH_BYTES + 1).read_to_end(&mut body) {
+                        Ok(_) if body.len() as u64 > MAX_FETCH_BYTES => {
+                            last_err = Some(anyhow::anyhow!("response is too large"));
+                        }
+                        Ok(_) => return Ok(body),
                         Err(e) => last_err = Some(anyhow::anyhow!("body read failed: {e}")),
                     }
                 }
@@ -1676,6 +1802,7 @@ fn dash_download_loop(
     path: &std::path::Path,
     chunks: &[Chunk],
     bounds: &[(u64, u64)],
+    sq_cache: Arc<SqBodyCache>,
 ) -> Result<()> {
     let debug = std::env::var_os("LV_STREAM_DEBUG").is_some();
     let client = segment_client()?;
@@ -1694,14 +1821,15 @@ fn dash_download_loop(
         let url = chunks[idx].url.clone();
         let c = client.clone();
         let t = tx.clone();
+        let cache = Arc::clone(&sq_cache);
         *in_flight += 1;
-        let _ = thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("lv-dash-fetch".into())
             .spawn(move || {
                 let t0 = std::time::Instant::now();
                 // Single-file segments were already downloaded while resolving
                 // their sizes; serve them from the cache instead of re-fetching.
-                let res = match sq_cache_get(&url) {
+                let res = match sq_cache_get(&cache, &url) {
                     Some(body) => Ok(body.to_vec()),
                     None => fetch_bytes(&c, &url, 4),
                 };
@@ -1720,13 +1848,20 @@ fn dash_download_loop(
                 }
                 let _ = t.send((idx, res));
             });
+        if spawned.is_err() {
+            *in_flight = in_flight.saturating_sub(1);
+            let _ = tx.send((
+                idx,
+                Err(anyhow::anyhow!("failed to spawn fragment fetch worker")),
+            ));
+        }
     };
 
     // Fetch the last chunks first so the player's tail probe succeeds
     // immediately.
     let tail_start = chunks.len().saturating_sub(DASH_TAIL_PREFETCH);
+    scheduled[tail_start..].fill(true);
     for idx in tail_start..chunks.len() {
-        scheduled[idx] = true;
         spawn_fetch(idx, &mut in_flight);
     }
 
@@ -1773,6 +1908,13 @@ fn dash_download_loop(
                 chunk.seq
             )
         })?;
+        const MAX_DASH_CHUNK_BYTES: u64 = 256 * 1024 * 1024;
+        if chunk.expected_len > MAX_DASH_CHUNK_BYTES {
+            bail!(
+                "DASH fragment is unreasonably large ({} bytes)",
+                chunk.expected_len
+            );
+        }
         let expected = chunk.expected_len as usize;
         if bytes.len() != expected {
             if debug {
@@ -1823,11 +1965,11 @@ fn dash_download_loop(
 // HTTP range server
 // ---------------------------------------------------------------------------
 
-struct ActiveConnectionGuard(Arc<AtomicUsize>);
+struct ActiveConnectionGuard(Arc<Shared>);
 
 impl Drop for ActiveConnectionGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.connections.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -1846,30 +1988,30 @@ fn accept_loop(
     port: u16,
 ) {
     const MAX_CONNECTIONS: usize = 64;
-    let active = Arc::new(AtomicUsize::new(0));
     loop {
         if shared.stop.load(Ordering::SeqCst) {
             return;
         }
         match listener.accept() {
             Ok((stream, _addr)) => {
-                if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                if shared.connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
                     drop(stream);
                     continue;
                 }
-                active.fetch_add(1, Ordering::SeqCst);
+                shared.connections.fetch_add(1, Ordering::SeqCst);
                 let sh = Arc::clone(&shared);
+                let guard_shared = Arc::clone(&shared);
                 let p = path.clone();
                 let ep = Arc::clone(&expected_path);
-                let active_for_thread = Arc::clone(&active);
-                let spawned = thread::Builder::new()
-                    .name("lv-stream-conn".into())
-                    .spawn(move || {
-                        let _guard = ActiveConnectionGuard(active_for_thread);
-                        let _ = handle_connection(stream, &sh, &p, &ep, port);
-                    });
+                let spawned =
+                    thread::Builder::new()
+                        .name("lv-stream-conn".into())
+                        .spawn(move || {
+                            let _guard = ActiveConnectionGuard(guard_shared);
+                            let _ = handle_connection(stream, &sh, &p, &ep, port);
+                        });
                 if spawned.is_err() {
-                    active.fetch_sub(1, Ordering::SeqCst);
+                    shared.connections.fetch_sub(1, Ordering::SeqCst);
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -2081,7 +2223,8 @@ fn handle_connection(
         return Ok(());
     }
 
-    let mut file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let mut file =
+        File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     file.seek(SeekFrom::Start(start))?;
     let mut remaining = len;
     let mut offset = start;
@@ -2109,10 +2252,7 @@ fn handle_connection(
             // Player closed the connection (seek/abort); the download keeps
             // running for the next request.
             if debug {
-                eprintln!(
-                    "[proxy {:.2}] client closed at offset {offset}",
-                    ts()
-                );
+                eprintln!("[proxy {:.2}] client closed at offset {offset}", ts());
             }
             break;
         }
@@ -2133,7 +2273,10 @@ fn handle_connection(
 fn ts() -> f64 {
     use std::sync::OnceLock;
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
 }
 
 /// Helper used by tests/examples: build a proxy for a prepared URL + bearer.
@@ -2215,7 +2358,10 @@ mod tests {
         assert_eq!(mpd.pick_video(360).map(|r| r.id.as_str()), Some("136"));
         assert_eq!(v360.id, "134");
         assert!(!v360.range_addressed);
-        assert_eq!(v360.seg_urls, vec!["https://example.test/v360/sq/1/dur/5.005"]);
+        assert_eq!(
+            v360.seg_urls,
+            vec!["https://example.test/v360/sq/1/dur/5.005"]
+        );
         assert_eq!(v360.seg_lens, vec![0]);
         assert_eq!(v360.timeline.len(), 1);
         assert_eq!(v360.timeline[0].dur, 5005);
@@ -2317,36 +2463,12 @@ mod tests {
     }
 
     #[test]
-    fn auto_quality_picks_rendition_for_measured_speed() {
-        let variants = vec![
-            DashVideoVariant { id: "137".into(), width: 1920, height: 1080, bandwidth: 7_699_999 },
-            DashVideoVariant { id: "136".into(), width: 1280, height: 720, bandwidth: 4_106_666 },
-            DashVideoVariant { id: "135".into(), width: 854, height: 480, bandwidth: 2_054_936 },
-            DashVideoVariant { id: "134".into(), width: 640, height: 360, bandwidth: 1_119_999 },
-            DashVideoVariant { id: "133".into(), width: 426, height: 240, bandwidth: 429_550 },
-        ];
-        // No measurement -> fallback target.
-        assert_eq!(auto_pick_height(&variants, None, 720), 720);
-        assert_eq!(auto_pick_height(&[], Some(50.0), 480), 480);
-        // Fast connection: highest rendition.
-        assert_eq!(auto_pick_height(&variants, Some(40.0), 720), 1080);
-        assert_eq!(auto_pick_height(&variants, Some(3.5), 720), 1080);
-        // 2.0 Mbps * 2.5 = 5 Mbps budget -> 720p fits (4.1), 1080p does not.
-        assert_eq!(auto_pick_height(&variants, Some(2.0), 1080), 720);
-        // 1.0 Mbps -> budget 2.5 -> 480p.
-        assert_eq!(auto_pick_height(&variants, Some(1.0), 1080), 480);
-        // 0.5 Mbps -> budget 1.25 -> 360p.
-        assert_eq!(auto_pick_height(&variants, Some(0.5), 1080), 360);
-        // Very slow connection: still returns the lowest rendition.
-        assert_eq!(auto_pick_height(&variants, Some(0.05), 1080), 240);
-        // Non-finite measurements are ignored.
-        assert_eq!(auto_pick_height(&variants, Some(f64::NAN), 720), 720);
-    }
-
-    #[test]
     fn sq_segment_duration_parsing() {
         assert_eq!(sq_segment_dur_ms("sq/1/dur/5.005"), Some(5005));
-        assert_eq!(sq_segment_dur_ms("https://e.test/x/sq/12/dur/9.985"), Some(9985));
+        assert_eq!(
+            sq_segment_dur_ms("https://e.test/x/sq/12/dur/9.985"),
+            Some(9985)
+        );
         assert_eq!(sq_segment_dur_ms("sq/1/dur/5.005/extra"), Some(5005));
         assert_eq!(sq_segment_dur_ms("range/0-100"), None);
         assert_eq!(sq_segment_dur_ms("sq/1/dur/"), None);
@@ -2400,7 +2522,10 @@ mod tests {
             v
         });
         let mvex = box_bytes(b"mvex", &[mehd.clone(), trex.clone()].concat());
-        let moov = box_bytes(b"moov", &[full_box(b"mvhd", &mvhd_payload), trak.clone(), mvex].concat());
+        let moov = box_bytes(
+            b"moov",
+            &[full_box(b"mvhd", &mvhd_payload), trak.clone(), mvex].concat(),
+        );
         let ftyp = box_bytes(b"ftyp", b"iso5\0\0\0\0iso5");
         let init = [ftyp.clone(), moov].concat();
 
@@ -2414,7 +2539,10 @@ mod tests {
         assert_eq!(kid_types, vec![b"mvhd", b"trak", b"trak", b"mvex"]);
         // mvhd.next_track_ID == 3
         let (_, ms, _) = kids[0];
-        assert_eq!(u32::from_be_bytes(moov[ms + 8 + 96..ms + 8 + 100].try_into().unwrap()), 3);
+        assert_eq!(
+            u32::from_be_bytes(moov[ms + 8 + 96..ms + 8 + 100].try_into().unwrap()),
+            3
+        );
         // mvhd.duration == 60000ms in the movie timescale (24000 -> 1_440_000)
         assert_eq!(
             u32::from_be_bytes(moov[ms + 8 + 16..ms + 8 + 20].try_into().unwrap()),
@@ -2424,11 +2552,25 @@ mod tests {
         let (_, t1s, t1e) = kids[1];
         let t1 = child_boxes(&moov[t1s..t1e]);
         let (_, ks, _) = t1[0];
-        assert_eq!(u32::from_be_bytes(moov[t1s + ks + 8 + 12..t1s + ks + 8 + 16].try_into().unwrap()), 1);
+        assert_eq!(
+            u32::from_be_bytes(
+                moov[t1s + ks + 8 + 12..t1s + ks + 8 + 16]
+                    .try_into()
+                    .unwrap()
+            ),
+            1
+        );
         let (_, t2s, t2e) = kids[2];
         let t2 = child_boxes(&moov[t2s..t2e]);
         let (_, ks, _) = t2[0];
-        assert_eq!(u32::from_be_bytes(moov[t2s + ks + 8 + 12..t2s + ks + 8 + 16].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_be_bytes(
+                moov[t2s + ks + 8 + 12..t2s + ks + 8 + 16]
+                    .try_into()
+                    .unwrap()
+            ),
+            2
+        );
         // mvex: mehd, trex(1), trex(2)
         let (_, xs, xe) = kids[3];
         let mx = child_boxes(&moov[xs..xe]);
@@ -2436,8 +2578,14 @@ mod tests {
         assert_eq!(mx_types, vec![b"mehd", b"trex", b"trex"]);
         let (_, r1s, _) = mx[1];
         let (_, r2s, _) = mx[2];
-        assert_eq!(u32::from_be_bytes(moov[xs + r1s + 12..xs + r1s + 16].try_into().unwrap()), 1);
-        assert_eq!(u32::from_be_bytes(moov[xs + r2s + 12..xs + r2s + 16].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_be_bytes(moov[xs + r1s + 12..xs + r1s + 16].try_into().unwrap()),
+            1
+        );
+        assert_eq!(
+            u32::from_be_bytes(moov[xs + r2s + 12..xs + r2s + 16].try_into().unwrap()),
+            2
+        );
     }
 
     #[test]
@@ -2460,12 +2608,18 @@ mod tests {
         let moof = find_box(&seg, b"moof").unwrap();
         let kids = child_boxes(moof);
         let (_, fs, _) = kids[0];
-        assert_eq!(u32::from_be_bytes(moof[fs + 12..fs + 16].try_into().unwrap()), 7);
+        assert_eq!(
+            u32::from_be_bytes(moof[fs + 12..fs + 16].try_into().unwrap()),
+            7
+        );
         let (_, ts, te) = kids[1];
         let traf = &moof[ts..te];
         let tk = child_boxes(traf);
         let (_, hs, _) = tk[0];
-        assert_eq!(u32::from_be_bytes(traf[hs + 12..hs + 16].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_be_bytes(traf[hs + 12..hs + 16].try_into().unwrap()),
+            2
+        );
     }
 
     #[test]
@@ -2495,7 +2649,10 @@ mod tests {
         assert!(crate::is_loopback_host("127.0.0.1", 1234));
         assert!(!crate::is_loopback_host("127.0.0.1:9999", 1234));
         assert!(!crate::is_loopback_host("evil.example:1234", 1234));
-        assert!(!crate::is_loopback_host("127.0.0.1.evil.example:1234", 1234));
+        assert!(!crate::is_loopback_host(
+            "127.0.0.1.evil.example:1234",
+            1234
+        ));
         assert!(!crate::is_loopback_host("user@127.0.0.1:1234", 1234));
         assert!(!crate::is_loopback_host("", 1234));
     }
@@ -2540,12 +2697,24 @@ mod tests {
         assert_eq!(
             v.timeline,
             vec![
-                TimelineEntry { start: 0, dur: 5067 },
-                TimelineEntry { start: 5067, dur: 5066 },
+                TimelineEntry {
+                    start: 0,
+                    dur: 5067
+                },
+                TimelineEntry {
+                    start: 5067,
+                    dur: 5066
+                },
             ]
         );
         let a = mpd.reps.iter().find(|r| r.id == "140").unwrap();
-        assert_eq!(a.timeline, vec![TimelineEntry { start: 0, dur: 9985 }]);
+        assert_eq!(
+            a.timeline,
+            vec![TimelineEntry {
+                start: 0,
+                dur: 9985
+            }]
+        );
         // Audio fragment 0 (0..9.985 s) is placed right after the first video
         // fragment (0..5.067 s) instead of piling up by segment index, so
         // fragments at any byte offset in the assembled file are at roughly
@@ -2568,14 +2737,29 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                TimelineEntry { start: 0, dur: 1000 },
-                TimelineEntry { start: 1000, dur: 1000 },
-                TimelineEntry { start: 2000, dur: 500 },
+                TimelineEntry {
+                    start: 0,
+                    dur: 1000
+                },
+                TimelineEntry {
+                    start: 1000,
+                    dur: 1000
+                },
+                TimelineEntry {
+                    start: 2000,
+                    dur: 500
+                },
             ]
         );
         let tl = r#"<S d="5067"/><S d="5066"/>"#;
         let out = parse_timeline(tl, 1000, 10);
-        assert_eq!(out[1], TimelineEntry { start: 5067, dur: 5066 });
+        assert_eq!(
+            out[1],
+            TimelineEntry {
+                start: 5067,
+                dur: 5066
+            }
+        );
     }
 
     #[test]
@@ -2584,7 +2768,12 @@ mod tests {
         let custom = dir.path().join("nested").join("tmp");
         let (_shared, path) = setup_shared(Some(&custom)).unwrap();
         assert_eq!(path.parent(), Some(custom.as_path()));
-        assert!(path.file_name().unwrap().to_string_lossy().starts_with("lv_stream_"));
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("lv_stream_")
+        );
         assert!(path.exists());
         remove_temp_with_retry(&path);
         assert!(!path.exists());

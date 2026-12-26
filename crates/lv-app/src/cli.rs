@@ -5,7 +5,7 @@
 
 use lv_core::{AppSettings, LibraryDb};
 use lv_google::mobile_client::MobileClient;
-use lv_google::{GphotosClient, GpItem, OauthTokenClient};
+use lv_google::{GpItem, GphotosClient, OauthTokenClient};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -52,10 +52,22 @@ pub fn run(args: &[String]) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             lv_log::error("cli", &format!("{e}"));
-            eprintln!("error: {e}");
+            eprintln!("error: {}", sanitize_terminal(&format!("{e}")));
             1
         }
     }
+}
+
+/// Replace control characters so untrusted media/album names cannot inject
+/// ANSI escape sequences into a terminal.
+fn sanitize_terminal(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\r' | '\t' => ' ',
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect()
 }
 
 fn run_inner(args: &[String]) -> anyhow::Result<()> {
@@ -258,7 +270,7 @@ fn load_rows(
             Vec::new()
         };
         for m in items {
-            let key = format!("local:{}", m.path.display());
+            let key = format!("local:{}", lv_core::path_to_db(&m.path));
             let tags = tags_map.get(&key).cloned().unwrap_or_default();
             let category = categories.get(&key).cloned();
             rows.push(Row {
@@ -271,7 +283,7 @@ fn load_rows(
                 name: m.file_name(),
                 width: m.width.unwrap_or(0),
                 height: m.height.unwrap_or(0),
-                size_bytes: m.size as u64,
+                size_bytes: m.size,
                 timestamp: m.display_date,
                 duration_ms: None,
                 media_key: None,
@@ -313,9 +325,6 @@ fn load_rows(
     }
 
     rows.retain(|r| r.matches_kind(opts));
-    if let Some(limit) = opts.limit {
-        rows.truncate(limit);
-    }
     Ok(rows)
 }
 
@@ -344,7 +353,10 @@ fn print_rows(rows: &[Row], json: bool) {
             "count": rows.len(),
             "items": rows.iter().map(Row::to_json).collect::<Vec<_>>(),
         });
-        println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        );
         return;
     }
     for r in rows {
@@ -363,13 +375,13 @@ fn print_rows(rows: &[Row], json: bool) {
             .unwrap_or_default();
         println!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            r.source,
-            r.kind,
+            sanitize_terminal(r.source),
+            sanitize_terminal(r.kind),
             res,
             format_bytes(r.size_bytes),
             date,
-            r.name,
-            id
+            sanitize_terminal(r.name.as_str()),
+            sanitize_terminal(id.as_str())
         );
     }
 }
@@ -394,17 +406,19 @@ fn cmd_list(args: &[String]) -> anyhow::Result<()> {
     let data_dir = AppSettings::default_data_dir();
     let settings = AppSettings::load(&data_dir);
     let mut client = None;
-    let rows = load_rows(&settings, &opts, &mut client)?;
+    let mut rows = load_rows(&settings, &opts, &mut client)?;
+    if let Some(limit) = opts.limit {
+        rows.truncate(limit);
+    }
     print_rows(&rows, opts.json);
     Ok(())
 }
 
 fn cmd_search(args: &[String]) -> anyhow::Result<()> {
     let (opts, pos) = parse_common(args)?;
-    let query = pos
-        .first()
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("usage: search <QUERY> [--local|--cloud|--all] [--limit N] [--json]"))?;
+    let query = pos.first().cloned().ok_or_else(|| {
+        anyhow::anyhow!("usage: search <QUERY> [--local|--cloud|--all] [--limit N] [--json]")
+    })?;
     let q = query.to_lowercase();
     let data_dir = AppSettings::default_data_dir();
     let settings = AppSettings::load(&data_dir);
@@ -434,8 +448,9 @@ fn cmd_albums(args: &[String]) -> anyhow::Result<()> {
     let (opts, _) = parse_common(args)?;
     let data_dir = AppSettings::default_data_dir();
     let settings = AppSettings::load(&data_dir);
-    let mut client = load_clients(&settings)
-        .ok_or_else(|| anyhow::anyhow!("no Google Photos account configured (Settings → Accounts)"))?;
+    let mut client = load_clients(&settings).ok_or_else(|| {
+        anyhow::anyhow!("no Google Photos account configured (Settings → Accounts)")
+    })?;
     let albums = client.list_albums()?;
     if opts.json {
         let value = json!({
@@ -448,10 +463,18 @@ fn cmd_albums(args: &[String]) -> anyhow::Result<()> {
                 "is_shared": a.is_shared,
             })).collect::<Vec<_>>(),
         });
-        println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        );
     } else {
         for a in &albums {
-            println!("{}\t{}\t{}", a.item_count, a.title, a.media_key);
+            println!(
+                "{}\t{}\t{}",
+                a.item_count,
+                sanitize_terminal(a.title.as_str()),
+                sanitize_terminal(a.media_key.as_str())
+            );
         }
     }
     Ok(())
@@ -467,11 +490,26 @@ fn sanitize_filename(name: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.trim().trim_matches('.').to_string();
-    if trimmed.is_empty() {
+    let mut result = if trimmed.is_empty() {
         "download".to_string()
     } else {
         trimmed
+    };
+    let stem = result
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
+    if reserved {
+        result.insert(0, '_');
     }
+    result
 }
 
 fn unique_path(dir: &Path, name: &str) -> PathBuf {
@@ -500,8 +538,9 @@ fn cmd_download(args: &[String]) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("usage: download <MEDIA_KEY> [DEST_DIR] [--json]"))?;
     let data_dir = AppSettings::default_data_dir();
     let settings = AppSettings::load(&data_dir);
-    let mut client = load_clients(&settings)
-        .ok_or_else(|| anyhow::anyhow!("no Google Photos account configured (Settings → Accounts)"))?;
+    let mut client = load_clients(&settings).ok_or_else(|| {
+        anyhow::anyhow!("no Google Photos account configured (Settings → Accounts)")
+    })?;
     let items = client.list_all()?;
     let item = items
         .into_iter()
@@ -512,16 +551,62 @@ fn cmd_download(args: &[String]) -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| settings.resolved_downloads_dir());
     std::fs::create_dir_all(&dest_dir)?;
-    let name = sanitize_filename(&item.display_name());
+    let mut name = sanitize_filename(&item.display_name());
+    if !name.contains('.')
+        && let Some(ext) = item.extension()
+    {
+        let ext: String = ext
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(8)
+            .collect();
+        if !ext.is_empty() {
+            name.push('.');
+            name.push_str(&ext);
+        }
+    }
     let dest = unique_path(&dest_dir, &name);
-    client.download_item_to_file(&item, &dest)?;
+    let download_result = if item.thumb_needs_auth() {
+        client.download_item_to_file(&item, &dest)
+    } else {
+        let url = client
+            .get_item_download_url(&item.media_key)
+            .unwrap_or_else(|_| {
+                if item.is_video {
+                    item.download_video_url()
+                } else {
+                    item.download_image_url()
+                }
+            });
+        crate::app::download_url_to_file(&url, &dest)
+    };
+    if let Err(e) = download_result {
+        let _ = std::fs::remove_file(&dest);
+        return Err(e);
+    }
     if opts.json {
         println!(
             "{}",
             json!({"downloaded": dest.display().to_string(), "media_key": media_key, "name": item.display_name()})
         );
     } else {
-        println!("Downloaded to {}", dest.display());
+        println!(
+            "Downloaded to {}",
+            sanitize_terminal(dest.display().to_string().as_str())
+        );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_output_strips_control_characters() {
+        let cleaned = sanitize_terminal("bad\u{1b}[31mname\nnext");
+        assert!(!cleaned.contains('\u{1b}'));
+        assert!(!cleaned.contains('\n'));
+        assert!(cleaned.contains("bad"));
+    }
 }

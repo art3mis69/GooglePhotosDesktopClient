@@ -9,8 +9,12 @@ use std::time::Instant;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let cred_path = args.next().expect("usage: raw_page <auth-data-file> <out-file>");
-    let out_path = args.next().expect("usage: raw_page <auth-data-file> <out-file>");
+    let cred_path = args
+        .next()
+        .expect("usage: raw_page <auth-data-file> <out-file>");
+    let out_path = args
+        .next()
+        .expect("usage: raw_page <auth-data-file> <out-file>");
 
     let auth_data = fs::read_to_string(&cred_path)?.trim().to_string();
     let mut client = lv_google::mobile_client::MobileClient::new(&auth_data)?;
@@ -32,7 +36,13 @@ fn main() -> Result<()> {
         let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
         let ascii: String = chunk
             .iter()
-            .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
+            .map(|&b| {
+                if (0x20..0x7f).contains(&b) {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
             .collect();
         println!("{:08x}  {:<48}  {}", i * 16, hex.join(" "), ascii);
     }

@@ -10,9 +10,17 @@ use lv_google::{GphotosClient, mobile_client::MobileClient};
 use std::time::{Duration, Instant};
 
 fn main() -> anyhow::Result<()> {
-    let arg = std::env::args().nth(1).expect("usage: dash_serve <auth-file> [height] [seconds]");
-    let height = std::env::args().nth(2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(720);
-    let secs = std::env::args().nth(3).and_then(|s| s.parse::<u64>().ok()).unwrap_or(20);
+    let arg = std::env::args()
+        .nth(1)
+        .expect("usage: dash_serve <auth-file> [height] [seconds]");
+    let height = std::env::args()
+        .nth(2)
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(720);
+    let secs = std::env::args()
+        .nth(3)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(20);
     let auth_data = std::fs::read_to_string(&arg)?.trim().to_string();
     let mut client = MobileClient::new(&auth_data)?;
     let (items, _) = client.list_page(None)?;

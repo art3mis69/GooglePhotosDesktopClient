@@ -136,13 +136,13 @@ fn print_tree(fields: &[(u32, Node)], depth: usize, max_depth: usize) {
 fn annotate(v: u64) -> String {
     let mut notes: Vec<&str> = Vec::new();
     if (1_600_000_000..2_000_000_000).contains(&v) {
-        notes.push("← unix-secs (2020-2033)".into());
+        notes.push("← unix-secs (2020-2033)");
     }
     if (1_600_000_000_000..2_000_000_000_000).contains(&v) {
-        notes.push("← unix-millis".into());
+        notes.push("← unix-millis");
     }
     if (1..=100_000).contains(&v) {
-        notes.push("← small".into());
+        notes.push("← small");
     }
     if notes.is_empty() {
         String::new()
@@ -207,7 +207,11 @@ fn main() -> anyhow::Result<()> {
         println!("Total subfields: {}", subs.len());
         // First subfield: expected continuation token.
         if let Some((fno, Node::Str(tok))) = subs.first() {
-            println!("[sub0 field {fno}] token? len={} value:\n{}\n", tok.len(), tok);
+            println!(
+                "[sub0 field {fno}] token? len={} value:\n{}\n",
+                tok.len(),
+                tok
+            );
         }
         // Last 3 subfields: what are they?
         for (i, (fno, node)) in subs.iter().rev().take(3).enumerate() {
@@ -225,40 +229,49 @@ fn main() -> anyhow::Result<()> {
         println!("Items found: {}", items.len());
 
         // Cross-check: do field-18 entries (key -> lh3 url) cover the items' own keys?
-        let mut own_keys: std::collections::HashMap<String, bool> = std::collections::HashMap::new(); // key -> is_video
+        let mut own_keys: std::collections::HashMap<String, bool> =
+            std::collections::HashMap::new(); // key -> is_video
         for node in items.iter() {
             if let Node::Msg(item) = node {
                 let key = item.iter().find_map(|(f, n)| {
-                    if *f == 1 {
-                        if let Node::Str(s) = n { return Some(s.clone()); }
+                    if *f == 1
+                        && let Node::Str(s) = n
+                    {
+                        return Some(s.clone());
                     }
                     None
                 });
                 let is_video = item.iter().any(|(f, n)| *f == 5 && matches!(n, Node::Msg(m)
                     if m.iter().any(|(ff, nn)| *ff == 1 && matches!(nn, Node::Varint(v) if *v == 2))));
-                if let Some(k) = key { own_keys.insert(k, is_video); }
+                if let Some(k) = key {
+                    own_keys.insert(k, is_video);
+                }
             }
         }
         let mut f18_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
         for node in items.iter() {
             if let Node::Msg(item) = node {
                 for (f, n) in item {
-                    if *f == 18 {
-                        if let Node::Msg(entry) = n {
-                            let k = entry.iter().find_map(|(ef, en)| {
-                                if *ef == 1 {
-                                    if let Node::Msg(inner) = en {
-                                        return inner.iter().find_map(|(iff, inn)| {
-                                            if *iff == 1 {
-                                                if let Node::Str(s) = inn { return Some(s.clone()); }
-                                            }
-                                            None
-                                        });
+                    if *f == 18
+                        && let Node::Msg(entry) = n
+                    {
+                        let k = entry.iter().find_map(|(ef, en)| {
+                            if *ef == 1
+                                && let Node::Msg(inner) = en
+                            {
+                                return inner.iter().find_map(|(iff, inn)| {
+                                    if *iff == 1
+                                        && let Node::Str(s) = inn
+                                    {
+                                        return Some(s.clone());
                                     }
-                                }
-                                None
-                            });
-                            if let Some(k) = k { f18_keys.insert(k); }
+                                    None
+                                });
+                            }
+                            None
+                        });
+                        if let Some(k) = k {
+                            f18_keys.insert(k);
                         }
                     }
                 }
@@ -271,13 +284,29 @@ fn main() -> anyhow::Result<()> {
         let mut photos_in_18 = 0usize;
         for (k, is_video) in &own_keys {
             let covered = f18_keys.contains(k);
-            if *is_video { videos += 1; if covered { videos_in_18 += 1; } }
-            else { photos += 1; if covered { photos_in_18 += 1; } }
-            if covered { own_in_18 += 1; }
+            if *is_video {
+                videos += 1;
+                if covered {
+                    videos_in_18 += 1;
+                }
+            } else {
+                photos += 1;
+                if covered {
+                    photos_in_18 += 1;
+                }
+            }
+            if covered {
+                own_in_18 += 1;
+            }
         }
-        println!("Own keys: {} (videos {videos}, photos {photos})", own_keys.len());
+        println!(
+            "Own keys: {} (videos {videos}, photos {photos})",
+            own_keys.len()
+        );
         println!("Field-18 entries: {} unique keys", f18_keys.len());
-        println!("Own keys covered by field-18: {own_in_18} (videos {videos_in_18}, photos {photos_in_18})");
+        println!(
+            "Own keys covered by field-18: {own_in_18} (videos {videos_in_18}, photos {photos_in_18})"
+        );
 
         if let Some(Node::Msg(first)) = items.first() {
             println!("--- first item full dump ---");

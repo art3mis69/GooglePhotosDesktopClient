@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    let cred = args.next().expect("usage: dash_dump_probe <auth> <needle> <height> <out> [mb]");
+    let cred = args
+        .next()
+        .expect("usage: dash_dump_probe <auth> <needle> <height> <out> [mb]");
     let needle = args.next().unwrap_or_default().to_lowercase();
     let height: u32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(1080);
     let out = args.next().expect("output file");
@@ -20,16 +22,29 @@ fn main() -> anyhow::Result<()> {
         .into_iter()
         .find(|i| i.is_video && i.display_name().to_lowercase().contains(&needle))
         .ok_or_else(|| anyhow::anyhow!("no item matching {needle:?}"))?;
-    println!("item: {} {}x{}", item.display_name(), item.width, item.height);
+    println!(
+        "item: {} {}x{}",
+        item.display_name(),
+        item.width,
+        item.height
+    );
     let manifest = client.get_dash_manifest(&item.media_key)?;
     let proxy = StreamProxy::start_dash(&manifest, height)?;
-    println!("quality={:?} temp={}", proxy.video_quality(), proxy.temp_path().display());
+    println!(
+        "quality={:?} temp={}",
+        proxy.video_quality(),
+        proxy.temp_path().display()
+    );
     let target = mb * 1_000_000;
     let deadline = Instant::now() + Duration::from_secs(40);
     while proxy.downloaded_bytes() < target && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
-    println!("downloaded={} total={:?}", proxy.downloaded_bytes(), proxy.total_bytes());
+    println!(
+        "downloaded={} total={:?}",
+        proxy.downloaded_bytes(),
+        proxy.total_bytes()
+    );
     let path = proxy.temp_path();
     let data = std::fs::read(path)?;
     let n = data.len().min(target as usize).max(1);

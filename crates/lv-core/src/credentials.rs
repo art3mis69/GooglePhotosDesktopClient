@@ -16,9 +16,11 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
+use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) const ENC_PREFIX: &str = "enc:v1:";
 const KEY_FILE: &str = "credentials.key";
@@ -91,9 +93,8 @@ fn read_key(data_dir: &Path) -> Result<Option<[u8; KEY_LEN]>> {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
-            return Err(e).with_context(|| {
-                format!("failed to read credential key {}", path.display())
-            });
+            return Err(e)
+                .with_context(|| format!("failed to read credential key {}", path.display()));
         }
     };
     let raw = platform_unprotect(&stored).context("failed to unprotect credential key")?;
@@ -105,7 +106,70 @@ fn read_key(data_dir: &Path) -> Result<Option<[u8; KEY_LEN]>> {
     Ok(Some(key))
 }
 
+/// Remove abandoned key temp files older than an hour. Fresh temp files may
+/// belong to another process currently creating the key, so leave those alone.
+/// Publish a prepared temp file without clobbering an existing key. Returns
+/// false when another process won the creation race.
+#[cfg(windows)]
+fn publish_key_temp(tmp: &Path, path: &Path) -> Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    use windows::core::PCWSTR;
+    if path.exists() {
+        return Ok(false);
+    }
+    let from: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    match unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    } {
+        Ok(()) => Ok(true),
+        Err(e) if matches!(e.code().0 as u32, 5 | 80 | 183) && path.exists() => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("failed to publish {}", path.display())),
+    }
+}
+
+#[cfg(not(windows))]
+fn publish_key_temp(tmp: &Path, path: &Path) -> Result<bool> {
+    if path.exists() {
+        return Ok(false);
+    }
+    match std::fs::rename(tmp, path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("failed to publish {}", path.display())),
+    }
+}
+
+fn cleanup_stale_key_temps(data_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return;
+    };
+    let prefix = format!(".{KEY_FILE}.");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with(&prefix) || !name.ends_with(".tmp") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(3600));
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
+    cleanup_stale_key_temps(data_dir);
     if let Some(key) = read_key(data_dir)? {
         return Ok(key);
     }
@@ -122,33 +186,79 @@ fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
     }
 
     let mut key = [0u8; KEY_LEN];
-    getrandom::fill(&mut key)
-        .map_err(|e| anyhow!("failed to generate credential key: {e:?}"))?;
+    getrandom::fill(&mut key).map_err(|e| anyhow!("failed to generate credential key: {e:?}"))?;
     let stored = platform_protect(&key).context("failed to protect credential key")?;
 
     let path = key_path(data_dir);
+    // Write the protected key to a private temp file, then atomically publish
+    // it with a non-overwriting hard link so concurrent readers never see a
+    // partially written key file.
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = data_dir.join(format!(
+        ".{}.{}.{}.{}.tmp",
+        KEY_FILE,
+        std::process::id(),
+        nanos,
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
+    opts.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    match opts.open(&path) {
-        Ok(mut file) => {
-            file.write_all(&stored)
-                .with_context(|| format!("failed to write credential key {}", path.display()))?;
-            file.flush()
-                .with_context(|| format!("failed to write credential key {}", path.display()))?;
-            Ok(key)
+    let write_result = (|| -> Result<()> {
+        let mut file = opts
+            .open(&tmp)
+            .with_context(|| format!("failed to create {}", tmp.display()))?;
+        file.write_all(&stored)
+            .with_context(|| format!("failed to write {}", tmp.display()))?;
+        file.flush()
+            .with_context(|| format!("failed to flush {}", tmp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to sync {}", tmp.display()))?;
+        drop(file);
+        match std::fs::hard_link(&tmp, &path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Another process created the key concurrently; use that one.
+                read_key(data_dir)?
+                    .ok_or_else(|| anyhow!("credential encryption key is missing"))?;
+                Ok(())
+            }
+            Err(_) => {
+                // Filesystems such as FAT/exFAT/network shares may not support
+                // hard links. Atomically publish the already-synced temp file
+                // without clobbering a key another process may have created.
+                if publish_key_temp(&tmp, &path)? {
+                    Ok(())
+                } else {
+                    read_key(data_dir)?
+                        .ok_or_else(|| anyhow!("credential encryption key is missing"))?;
+                    Ok(())
+                }
+            }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            // Another process created the key concurrently; use that one.
-            read_key(data_dir)?.ok_or_else(|| anyhow!("credential encryption key is missing"))
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    write_result?;
+    if path.exists() && read_key(data_dir)?.is_some() {
+        // If our hard link won, return our generated key; if another process
+        // won the race, read_key currently holds the other key, so verify:
+        // our key is only correct when the published file decrypts to it.
+        let published =
+            read_key(data_dir)?.ok_or_else(|| anyhow!("credential encryption key is missing"))?;
+        if published == key {
+            return Ok(key);
         }
-        Err(e) => Err(e)
-            .with_context(|| format!("failed to create credential key {}", path.display())),
+        return Ok(published);
     }
+    Err(anyhow!("credential encryption key is missing"))
 }
 
 #[cfg(windows)]
@@ -271,5 +381,42 @@ mod tests {
         assert!(decrypt(dir.path(), &encrypted).is_err());
         // Decryption must not silently create a new key.
         assert!(!dir.path().join(KEY_FILE).exists());
+    }
+
+    #[test]
+    fn publish_key_temp_does_not_clobber_existing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("existing.key");
+        let published = dir.path().join("published.key");
+        let tmp_existing = dir.path().join("one.tmp");
+        let tmp_new = dir.path().join("two.tmp");
+        std::fs::write(&existing, b"existing").unwrap();
+        std::fs::write(&tmp_existing, b"new").unwrap();
+        std::fs::write(&tmp_new, b"new").unwrap();
+        assert!(!publish_key_temp(&tmp_existing, &existing).unwrap());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"existing");
+        assert!(tmp_existing.exists());
+        assert!(publish_key_temp(&tmp_new, &published).unwrap());
+        assert_eq!(std::fs::read(&published).unwrap(), b"new");
+        assert!(!tmp_new.exists());
+    }
+
+    #[test]
+    fn stale_key_temp_files_are_cleaned_but_fresh_ones_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join(".credentials.key.1.2.3.tmp");
+        let fresh = dir.path().join(".credentials.key.1.2.4.tmp");
+        std::fs::write(&stale, b"old").unwrap();
+        std::fs::write(&fresh, b"new").unwrap();
+        let old_time = SystemTime::now() - Duration::from_secs(2 * 3600);
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stale)
+            .unwrap();
+        f.set_modified(old_time).unwrap();
+        drop(f);
+        cleanup_stale_key_temps(dir.path());
+        assert!(!stale.exists());
+        assert!(fresh.exists());
     }
 }

@@ -45,12 +45,18 @@ fn main() -> anyhow::Result<()> {
             }
         }
         None => {
-            eprintln!("Usage: oauth_list <token-file-or-token> [--pages N] [--dump FILE] [--thumb]");
+            eprintln!(
+                "Usage: oauth_list <token-file-or-token> [--pages N] [--dump FILE] [--thumb]"
+            );
             std::process::exit(1);
         }
     };
 
-    println!("Token loaded: {} chars, prefix {}***", token.len(), &token[..8.min(token.len())]);
+    println!(
+        "Token loaded: {} chars, prefix {}***",
+        token.len(),
+        &token[..8.min(token.len())]
+    );
 
     let started = Instant::now();
     let mut client = OauthTokenClient::new(&token)?;
