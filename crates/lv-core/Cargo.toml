@@ -15,7 +15,7 @@ chrono = { version = "0.4", features = ["serde"] }
 kamadak-exif = "0.6"
 imagesize = "0.15"
 ring = "0.17"
-base64 = "0.22"
+base64 = "0.23"
 getrandom = "0.4"
 
 [target.'cfg(windows)'.dependencies]
