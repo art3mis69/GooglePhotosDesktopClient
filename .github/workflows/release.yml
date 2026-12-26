@@ -19,7 +19,7 @@ jobs:
     name: Validate release version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Validate tag against Cargo.toml
         shell: bash
         env:
@@ -56,7 +56,7 @@ jobs:
             arch: arm64
             installer: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
       - name: Run tests
         run: cargo test --workspace --release
@@ -73,7 +73,7 @@ jobs:
           $params = @("-Arch", "${{ matrix.arch }}")
           if ("${{ matrix.installer }}" -eq "true") { $params += "-Installer" }
           ./scripts/package-windows.ps1 @params
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-${{ matrix.arch }}
           path: |
@@ -94,7 +94,7 @@ jobs:
           - runner: macos-15
             arch: arm64
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
       - name: Run tests
         run: cargo test --workspace --release
@@ -117,7 +117,7 @@ jobs:
           if [ -n "${RUNNER_TEMP:-}" ] && [ -f "$RUNNER_TEMP/gphotos-signing.keychain-db" ]; then
             security delete-keychain "$RUNNER_TEMP/gphotos-signing.keychain-db" >/dev/null 2>&1 || true
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: macos-${{ matrix.arch }}
           path: |
@@ -138,7 +138,7 @@ jobs:
           - runner: ubuntu-22.04-arm
             arch: arm64
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -157,7 +157,7 @@ jobs:
           echo "$HOME/go/bin" >> "$GITHUB_PATH"
       - name: Build tar.gz, deb and rpm
         run: bash scripts/package-linux.sh ${{ matrix.arch }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: linux-${{ matrix.arch }}
           path: |
@@ -177,11 +177,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           path: artifacts
           merge-multiple: true
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5
         with:
           tag_name: ${{ inputs.publish_tag || github.ref_name }}
           files: artifacts/**
