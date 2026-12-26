@@ -21,6 +21,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
 
 pub(crate) const ENC_PREFIX: &str = "enc:v1:";
 const KEY_FILE: &str = "credentials.key";
@@ -33,8 +34,8 @@ pub(crate) fn is_encrypted(value: &str) -> bool {
 }
 
 pub(crate) fn encrypt(data_dir: &Path, plaintext: &str) -> Result<String> {
-    let key = load_key(data_dir, true)?;
-    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key)
+    let key = Zeroizing::new(load_key(data_dir, true)?);
+    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &*key)
         .map_err(|_| anyhow!("invalid credential encryption key"))?;
     let sealing = LessSafeKey::new(unbound);
 
@@ -43,9 +44,9 @@ pub(crate) fn encrypt(data_dir: &Path, plaintext: &str) -> Result<String> {
         .map_err(|e| anyhow!("failed to generate credential nonce: {e:?}"))?;
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
 
-    let mut in_out = plaintext.as_bytes().to_vec();
+    let mut in_out = Zeroizing::new(plaintext.as_bytes().to_vec());
     sealing
-        .seal_in_place_append_tag(nonce, Aad::from(AAD), &mut in_out)
+        .seal_in_place_append_tag(nonce, Aad::from(AAD), &mut *in_out)
         .map_err(|_| anyhow!("failed to encrypt credential"))?;
 
     let mut payload = Vec::with_capacity(nonce_bytes.len() + in_out.len());
@@ -65,8 +66,8 @@ pub(crate) fn decrypt(data_dir: &Path, stored: &str) -> Result<String> {
     if payload.len() <= ring::aead::NONCE_LEN {
         bail!("encrypted credential is truncated");
     }
-    let key = load_key(data_dir, false)?;
-    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key)
+    let key = Zeroizing::new(load_key(data_dir, false)?);
+    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &*key)
         .map_err(|_| anyhow!("invalid credential encryption key"))?;
     let opening = LessSafeKey::new(unbound);
 
@@ -75,11 +76,12 @@ pub(crate) fn decrypt(data_dir: &Path, stored: &str) -> Result<String> {
     nonce_arr.copy_from_slice(nonce_bytes);
     let nonce = Nonce::assume_unique_for_key(nonce_arr);
 
-    let mut in_out = ciphertext.to_vec();
+    let mut in_out = Zeroizing::new(ciphertext.to_vec());
     let plaintext = opening
         .open_in_place(nonce, Aad::from(AAD), &mut in_out)
         .map_err(|_| anyhow!("could not decrypt credential"))?;
-    String::from_utf8(plaintext.to_vec())
+    std::str::from_utf8(plaintext)
+        .map(str::to_owned)
         .map_err(|_| anyhow!("decrypted credential is not valid UTF-8"))
 }
 
@@ -97,7 +99,8 @@ fn read_key(data_dir: &Path) -> Result<Option<[u8; KEY_LEN]>> {
                 .with_context(|| format!("failed to read credential key {}", path.display()));
         }
     };
-    let raw = platform_unprotect(&stored).context("failed to unprotect credential key")?;
+    let raw =
+        Zeroizing::new(platform_unprotect(&stored).context("failed to unprotect credential key")?);
     if raw.len() != KEY_LEN {
         bail!("credential key has an unexpected length");
     }
@@ -185,9 +188,9 @@ fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
         let _ = std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700));
     }
 
-    let mut key = [0u8; KEY_LEN];
-    getrandom::fill(&mut key).map_err(|e| anyhow!("failed to generate credential key: {e:?}"))?;
-    let stored = platform_protect(&key).context("failed to protect credential key")?;
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    getrandom::fill(&mut *key).map_err(|e| anyhow!("failed to generate credential key: {e:?}"))?;
+    let stored = platform_protect(&*key).context("failed to protect credential key")?;
 
     let path = key_path(data_dir);
     // Write the protected key to a private temp file, then atomically publish
@@ -253,8 +256,8 @@ fn load_key(data_dir: &Path, create: bool) -> Result<[u8; KEY_LEN]> {
         // our key is only correct when the published file decrypts to it.
         let published =
             read_key(data_dir)?.ok_or_else(|| anyhow!("credential encryption key is missing"))?;
-        if published == key {
-            return Ok(key);
+        if published == *key {
+            return Ok(*key);
         }
         return Ok(published);
     }

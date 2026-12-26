@@ -29,10 +29,11 @@ A lightweight, Windows-first desktop client for browsing local media folders and
 ### Media actions
 - Favorite, archive, edit caption, move to trash / restore, and permanently delete Google Photos items.
 - Save a single item or multiple selected items into a configurable downloads folder.
-- Local folders are reconciled on rescan; unavailable folders (for example a disconnected drive) are skipped instead of being removed from the index.
+- Local folders are watched automatically with native filesystem notifications; changes trigger a debounced rescan. Manual rescans are still available in Settings.
+- Local folders are reconciled on rescan; unavailable folders (for example a disconnected drive) are skipped instead of being removed from the index. File scanning runs in parallel for large libraries.
 
 ### Viewer
-- Native image viewer with zoom and pan.
+- Native image viewer with zoom and pan, with ICC color management (embedded Display P3 / wide-gamut profiles are converted to sRGB) and SIMD-accelerated high-quality thumbnails.
 - Classic persistent desktop video player layout: title strip, full video stage, seek bar and control panel with Prev/Play-Pause/Next, ±10s, time, quality, subtitles, mute + volume slider, fullscreen, and an explicit VLC button.
 - Video playback:
   - Windows built-in Media Foundation backend with GPU video processing, hardware decoding when available, correct colour conversion (BT.601 / BT.709 / BT.2020, limited and full range), and HDR tone mapping.
@@ -63,7 +64,7 @@ A lightweight, Windows-first desktop client for browsing local media folders and
 ## Credits and acknowledgements
 - **[gotohp](https://github.com/xob0t/gotohp)** by xob0t — thank you! gotohp's Google Photos API, authentication, and video streaming references helped make reliable Google Photos video rendering and streaming possible in this project.
 - **[FFmpeg](https://ffmpeg.org/)** — optional external GPU video backend (not affiliated with this project and not bundled with the app). See [FFmpeg dependency](#ffmpeg-dependency) below for detection/download and licensing details.
-- Also thanks to the open-source libraries that power this client: Rust, GPUI, rusqlite, image, reqwest, ureq, chrono, and the Windows crate.
+- Also thanks to the open-source libraries that power this client: Rust, GPUI, rusqlite, image, reqwest, ureq, chrono, the Windows crate, fast_image_resize, moxcms, notify, rayon, and zeroize.
 
 ## Ways to run
 

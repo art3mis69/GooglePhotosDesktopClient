@@ -38,7 +38,7 @@ DEALINGS IN THE SOFTWARE.
 ==============================================================================
 License text #2
 Source file names: LICENSE, LICENSE-APACHE
-Crates: addr2line 0.27.1, ahash 0.8.17, aligned 0.4.3, arbitrary 1.5.0, arrayvec 0.7.9, as-slice 0.2.1, async-channel 2.5.0, async-compression 0.4.54, async-executor 1.14.1, async-fs 2.3.0, async-io 2.7.0, async-lock 3.5.0, async-net 2.0.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, autocfg 1.5.2, backtrace 0.3.77, base64 0.22.1, base64 0.23.1, bitflags 2.13.2, bitstream-io 4.10.0, blocking 1.7.0, bumpalo 3.20.4, cc 1.15.0, cfg-if 1.0.5, cmake 0.1.58, compression-codecs 0.4.49, compression-core 0.4.34, concurrent-queue 2.5.0, const-random 0.1.20, const-random-macro 0.1.18, core-foundation 0.10.1, core-foundation-sys 0.8.7, core-graphics 0.24.0, core-graphics-types 0.2.0, core-text 21.0.0, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23, data-url 0.3.2, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.15, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, find-msvc-tools 0.1.18, flate2 1.1.11, form_urlencoded 1.2.3, futf 0.1.5, futures-lite 2.7.0, gethostname 1.1.0, getopts 0.2.24, gimli 0.34.1, hash32 0.3.1, hashbrown 0.14.5, hashbrown 0.16.1, hashbrown 0.17.2, heapless 0.9.4, heck 0.4.1, heck 0.5.0, hermit-abi 0.5.3, html5ever 0.29.1, httparse 1.10.1, hyper-rustls 0.27.11, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.15.0, itertools 0.14.0, jobserver 0.1.36, js-sys 0.3.107, khronos-egl 6.0.0, lazy_static 1.5.1, libfuzzer-sys 0.4.13, linux-raw-sys 0.12.1, lock_api 0.4.14, log 0.4.35, markup5ever 0.14.1, num 0.4.3, num_cpus 1.17.0, num-bigint 0.4.8, num-bigint-dig 0.9.1, num-complex 0.4.6, num-derive 0.4.2, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, object 0.40.0, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, pkg-config 0.3.34, png 0.18.1, polling 3.12.0, pollster 0.4.0, psl-types 2.0.11, publicsuffix 2.3.0, rayon 1.12.0, rayon-core 1.13.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, renderdoc-sys 1.1.0, roxmltree 0.21.3, rustc_version 0.4.1, rustc-demangle 0.1.28, rustc-hash 1.1.0, rustix 1.1.6, rustls 0.23.49, scopeguard 1.2.0, servo_arc 0.4.3, signal-hook-registry 1.4.9, simplecss 0.2.2, smallvec 1.16.7, smol 2.0.2, smol_str 0.3.7, socket2 0.6.7, stable_deref_trait 1.2.1, string_cache 0.8.9, string_cache_codegen 0.5.4, svgtypes 0.16.2, swash 0.2.11, tempfile 3.27.0, tendril 0.4.3, ttf-parser 0.25.1, unicode-bidi 0.3.18, unicode-properties 0.1.3, unicode-segmentation 1.14.0, unicode-vo 0.1.0, unicode-width 0.2.3, url 2.5.9, uuid 1.29.3, version_check 0.9.5, waker-fn 1.2.0, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm_thread 0.3.3, wasm-bindgen 0.2.130, wasm-bindgen-futures 0.4.80, wasm-bindgen-macro 0.2.130, wasm-bindgen-macro-support 0.2.130, wasm-bindgen-shared 0.2.130, web-sys 0.3.107, wit-bindgen 0.57.1, zed-font-kit 0.3.0
+Crates: addr2line 0.27.1, ahash 0.8.17, aligned 0.4.3, arbitrary 1.5.0, arrayvec 0.7.9, as-slice 0.2.1, async-channel 2.5.0, async-compression 0.4.54, async-executor 1.14.1, async-fs 2.3.0, async-io 2.7.0, async-lock 3.5.0, async-net 2.0.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, autocfg 1.5.2, backtrace 0.3.77, base64 0.22.1, base64 0.23.1, bitflags 2.13.2, bitstream-io 4.10.0, blocking 1.7.0, bumpalo 3.20.4, cc 1.15.0, cfg-if 1.0.5, cmake 0.1.58, compression-codecs 0.4.49, compression-core 0.4.34, concurrent-queue 2.5.0, const-random 0.1.20, const-random-macro 0.1.18, core-foundation 0.10.1, core-foundation-sys 0.8.7, core-graphics 0.24.0, core-graphics-types 0.2.0, core-text 21.0.0, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23, data-url 0.3.2, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.15, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, find-msvc-tools 0.1.18, flate2 1.1.11, form_urlencoded 1.2.3, futures-lite 2.7.0, gethostname 1.1.0, getopts 0.2.24, gimli 0.34.1, hash32 0.3.1, hashbrown 0.14.5, hashbrown 0.16.1, hashbrown 0.17.2, heapless 0.9.4, heck 0.4.1, heck 0.5.0, hermit-abi 0.5.3, html5ever 0.40.1, httparse 1.10.1, hyper-rustls 0.27.11, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.15.0, itertools 0.14.0, jobserver 0.1.36, js-sys 0.3.107, khronos-egl 6.0.0, lazy_static 1.5.1, libfuzzer-sys 0.4.13, linux-raw-sys 0.12.1, lock_api 0.4.14, log 0.4.35, markup5ever 0.40.0, num 0.4.3, num_cpus 1.17.0, num-bigint 0.4.8, num-bigint-dig 0.9.1, num-complex 0.4.6, num-derive 0.4.2, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, object 0.40.0, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, pkg-config 0.3.34, png 0.18.1, polling 3.12.0, pollster 0.4.0, psl-types 2.0.11, publicsuffix 2.3.0, rayon 1.12.0, rayon-core 1.13.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, renderdoc-sys 1.1.0, roxmltree 0.21.3, rustc_version 0.4.1, rustc-demangle 0.1.28, rustc-hash 1.1.0, rustix 1.1.6, rustls 0.23.49, scopeguard 1.2.0, servo_arc 0.5.0, signal-hook-registry 1.4.9, simplecss 0.2.2, smallvec 1.16.7, smol 2.0.2, smol_str 0.3.7, socket2 0.6.7, stable_deref_trait 1.2.1, string_cache 0.11.0, string_cache_codegen 0.11.2, svgtypes 0.16.2, swash 0.2.11, tempfile 3.27.0, tendril 0.5.1, ttf-parser 0.25.1, unicode-bidi 0.3.18, unicode-properties 0.1.3, unicode-segmentation 1.14.0, unicode-vo 0.1.0, unicode-width 0.2.3, url 2.5.9, uuid 1.29.3, version_check 0.9.5, waker-fn 1.2.0, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm_thread 0.3.3, wasm-bindgen 0.2.130, wasm-bindgen-futures 0.4.80, wasm-bindgen-macro 0.2.130, wasm-bindgen-macro-support 0.2.130, wasm-bindgen-shared 0.2.130, web_atoms 0.3.0, web-sys 0.3.107, wit-bindgen 0.57.1, zed-font-kit 0.3.0
 ==============================================================================
 Apache License
                         Version 2.0, January 2004
@@ -263,7 +263,7 @@ OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ==============================================================================
 License text #4
 Source file names: LICENSE, LICENSE-MIT
-Crates: adler2 2.0.1, anyhow 1.0.105, async-channel 2.5.0, async-executor 1.14.1, async-fs 2.3.0, async-io 2.7.0, async-lock 3.5.0, async-net 2.0.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, async-trait 0.1.92, atomic-waker 1.1.2, blocking 1.7.0, concurrent-queue 2.5.0, displaydoc 0.2.7, dtoa 1.0.11, dyn-clone 1.0.20, endi 1.1.1, enumn 0.1.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.7.0, hermit-abi 0.5.3, inventory 0.3.27, itoa 1.0.19, khronos-egl 6.0.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, paste 1.0.15, pastey 0.1.1, pastey 0.2.3, pin-project 1.2.0, pin-project-internal 1.2.0, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, portable-atomic 1.15.0, portable-atomic-util 0.2.8, proc-macro2 1.0.107, proc-macro-crate 3.4.0, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 1.1.0, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_bytes 0.11.19, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.30.0, serde_json 1.0.157, serde_repr 0.1.21, servo_arc 0.4.3, smol 2.0.2, smol_str 0.3.7, syn 2.0.119, syn 3.0.10, thiserror 2.0.21, thiserror-impl 2.0.21, unicode-ident 1.0.27, utf-8 0.7.6, utf8-zero 0.8.1, waker-fn 1.2.0, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm_thread 0.3.3, wit-bindgen 0.57.1, x11 2.21.0, zbus-lockstep 0.5.2, zbus-lockstep-macros 0.5.2, zed-font-kit 0.3.0, zmij 1.0.23, zvariant_utils 4.2.0
+Crates: adler2 2.0.1, anyhow 1.0.105, async-channel 2.5.0, async-executor 1.14.1, async-fs 2.3.0, async-io 2.7.0, async-lock 3.5.0, async-net 2.0.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, async-trait 0.1.92, atomic-waker 1.1.2, blocking 1.7.0, concurrent-queue 2.5.0, displaydoc 0.2.7, dtoa 1.0.11, dyn-clone 1.0.20, endi 1.1.1, enumn 0.1.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.7.0, hermit-abi 0.5.3, inventory 0.3.27, itoa 1.0.19, khronos-egl 6.0.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, paste 1.0.15, pastey 0.1.1, pastey 0.2.3, pin-project 1.2.0, pin-project-internal 1.2.0, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, portable-atomic 1.15.0, portable-atomic-util 0.2.8, proc-macro2 1.0.107, proc-macro-crate 3.4.0, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 1.1.0, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.230, serde_bytes 0.11.19, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.30.0, serde_json 1.0.157, serde_repr 0.1.21, servo_arc 0.5.0, smol 2.0.2, smol_str 0.3.7, syn 2.0.119, syn 3.0.10, thiserror 2.0.21, thiserror-impl 2.0.21, unicode-ident 1.0.27, utf8-zero 0.8.1, waker-fn 1.2.0, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wasm_thread 0.3.3, wit-bindgen 0.57.1, x11 2.21.0, zbus-lockstep 0.5.2, zbus-lockstep-macros 0.5.2, zed-font-kit 0.3.0, zmij 1.0.23, zvariant_utils 4.2.0
 ==============================================================================
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -769,7 +769,7 @@ DEALINGS IN THE SOFTWARE.
 ==============================================================================
 License text #9
 Source file names: UNLICENSE
-Crates: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.46, jiff-core 0.1.8, jiff-static 0.2.46, jiff-tzdb 0.1.10, jiff-tzdb-platform 0.1.3, memchr 2.8.4, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.1, winapi-util 0.1.11
+Crates: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.46, jiff-core 0.1.8, jiff-static 0.2.46, jiff-tzdb 0.1.10, jiff-tzdb-platform 0.1.3, memchr 2.8.4, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.1, walkdir 3.1.1, winapi-util 0.1.11
 ==============================================================================
 This is free and unencumbered software released into the public domain.
 
@@ -799,7 +799,7 @@ For more information, please refer to <http://unlicense.org/>
 ==============================================================================
 License text #10
 Source file names: LICENSE-MIT
-Crates: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.46, jiff-core 0.1.8, jiff-static 0.2.46, jiff-tzdb 0.1.10, jiff-tzdb-platform 0.1.3, memchr 2.8.4, termcolor 1.4.1, walkdir 2.5.1
+Crates: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.46, jiff-core 0.1.8, jiff-static 0.2.46, jiff-tzdb 0.1.10, jiff-tzdb-platform 0.1.3, memchr 2.8.4, termcolor 1.4.1, walkdir 2.5.1, walkdir 3.1.1
 ==============================================================================
 The MIT License (MIT)
 
@@ -826,7 +826,7 @@ THE SOFTWARE.
 ==============================================================================
 License text #11
 Source file names: COPYING
-Crates: aho-corasick 1.1.5, byteorder 1.5.1, jiff 0.2.46, jiff-core 0.1.8, jiff-static 0.2.46, jiff-tzdb 0.1.10, jiff-tzdb-platform 0.1.3, memchr 2.8.4, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.1, winapi-util 0.1.11
+Crates: aho-corasick 1.1.5, byteorder 1.5.1, jiff 0.2.46, jiff-core 0.1.8, jiff-static 0.2.46, jiff-tzdb 0.1.10, jiff-tzdb-platform 0.1.3, memchr 2.8.4, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.1, walkdir 3.1.1, winapi-util 0.1.11
 ==============================================================================
 This project is dual-licensed under the Unlicense and MIT licenses.
 
@@ -1149,7 +1149,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ==============================================================================
 License text #18
 Source file names: LICENSE-APACHE
-Crates: anyhow 1.0.105, async-trait 0.1.92, dtoa 1.0.11, dyn-clone 1.0.20, enumn 0.1.14, inventory 0.3.27, itoa 1.0.19, libc 0.2.191, litrs 1.1.0, mach2 0.6.0, paste 1.0.15, pastey 0.1.1, pastey 0.2.3, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustversion 1.0.23, ryu 1.0.23, semver 1.0.28, serde 1.0.230, serde_bytes 0.11.19, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.30.0, serde_json 1.0.157, serde_repr 0.1.21, serde_urlencoded 0.7.1, syn 2.0.119, syn 3.0.10, thiserror 2.0.21, thiserror-impl 2.0.21, unicode-ident 1.0.27, utf-8 0.7.6, utf8-zero 0.8.1
+Crates: anyhow 1.0.105, async-trait 0.1.92, dtoa 1.0.11, dyn-clone 1.0.20, enumn 0.1.14, inventory 0.3.27, itoa 1.0.19, libc 0.2.191, litrs 1.1.0, mach2 0.6.0, paste 1.0.15, pastey 0.1.1, pastey 0.2.3, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustversion 1.0.23, ryu 1.0.23, semver 1.0.28, serde 1.0.230, serde_bytes 0.11.19, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.30.0, serde_json 1.0.157, serde_repr 0.1.21, serde_urlencoded 0.7.1, syn 2.0.119, syn 3.0.10, thiserror 2.0.21, thiserror-impl 2.0.21, unicode-ident 1.0.27, utf8-zero 0.8.1
 ==============================================================================
 Apache License
                         Version 2.0, January 2004
@@ -6029,7 +6029,7 @@ SOFTWARE.
 ==============================================================================
 License text #81
 Source file names: LICENSE-MIT
-Crates: core-foundation 0.10.1, core-foundation-sys 0.8.7, core-graphics 0.24.0, core-graphics-types 0.2.0, core-text 21.0.0, euclid 0.22.14, string_cache 0.8.9, string_cache_codegen 0.5.4
+Crates: core-foundation 0.10.1, core-foundation-sys 0.8.7, core-graphics 0.24.0, core-graphics-types 0.2.0, core-text 21.0.0, euclid 0.22.14, string_cache 0.11.0, string_cache_codegen 0.11.2
 ==============================================================================
 Copyright (c) 2012-2013 Mozilla Foundation
 
@@ -6650,7 +6650,7 @@ DEALINGS IN THE SOFTWARE.
 ==============================================================================
 License text #90
 Source file names: LICENSE
-Crates: cssparser 0.34.0, cssparser-macros 0.6.1
+Crates: cssparser 0.38.0, cssparser-macros 0.7.1
 ==============================================================================
 Mozilla Public License Version 2.0
 ==================================
@@ -7541,7 +7541,7 @@ SOFTWARE.
 ==============================================================================
 License text #97
 Source file names: LICENSE
-Crates: derive_more 0.99.20, derive_more 2.1.1, derive_more-impl 2.1.1
+Crates: derive_more 2.1.1, derive_more-impl 2.1.1
 ==============================================================================
 The MIT License (MIT)
 
@@ -8061,9 +8061,10 @@ express Statement of Purpose.
 ==============================================================================
 License text #105
 Source file names: LICENSE
-Crates: ego-tree 0.9.0
+Crates: ego-tree 0.11.1
 ==============================================================================
 Copyright © 2016, June McEnroe <june@causal.agency>
+Copyright © 2024-2025, rust-scraper Contributors
 
 Permission to use, copy, modify, and/or distribute this software for any
 purpose with or without fee is hereby granted, provided that the above
@@ -8633,6 +8634,240 @@ SOFTWARE.
 
 ==============================================================================
 License text #122
+Source file names: LICENSE-APACHE
+Crates: fast_image_resize 6.2.0
+==============================================================================
+Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright (c) 2021 Kirill Kuzminykh
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+==============================================================================
+License text #123
+Source file names: LICENSE-MIT
+Crates: fast_image_resize 6.2.0
+==============================================================================
+MIT License
+
+Copyright (c) 2021 Kirill Kuzminykh
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+License text #124
 Source file names: LICENSE
 Crates: fax 0.2.7
 ==============================================================================
@@ -8645,7 +8880,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #123
+License text #125
 Source file names: LICENSE-MIT
 Crates: fdeflate 0.3.7, image 0.25.10, image-webp 0.2.5
 ==============================================================================
@@ -8676,7 +8911,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #124
+License text #126
 Source file names: LICENSE, LICENSE_APACHE-2.0, LICENSE-APACHE, LICENSE-Apache, LICENSE-APACHE.md
 Crates: fdeflate 0.3.7, image 0.25.10, image-webp 0.2.5, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project 1.2.0, pin-project-internal 1.2.0, pin-project-lite 0.2.19, portable-atomic 1.15.0, portable-atomic-util 0.2.8, raw-window-handle 0.6.2, sync_wrapper 1.0.3, tauri-winrt-notification 0.8.1, time 0.3.55, time-core 0.1.9, time-macros 0.2.32
 ==============================================================================
@@ -8858,7 +9093,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 ==============================================================================
-License text #125
+License text #127
 Source file names: LICENSE-MIT
 Crates: flate2 1.1.11
 ==============================================================================
@@ -8889,7 +9124,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #126
+License text #128
 Source file names: LICENSE
 Crates: float-cmp 0.9.0
 ==============================================================================
@@ -8914,7 +9149,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
 
 ==============================================================================
-License text #127
+License text #129
 Source file names: LICENSE-MIT
 Crates: float-ord 0.3.2
 ==============================================================================
@@ -8939,7 +9174,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #128
+License text #130
 Source file names: LICENSE-APACHE
 Crates: flume 0.12.0
 ==============================================================================
@@ -9146,7 +9381,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #129
+License text #131
 Source file names: LICENSE-MIT
 Crates: flume 0.12.0, glow 0.18.0, rustc-hash 2.1.5
 ==============================================================================
@@ -9175,7 +9410,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #130
+License text #132
 Source file names: LICENSE
 Crates: foldhash 0.2.0
 ==============================================================================
@@ -9200,7 +9435,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-License text #131
+License text #133
 Source file names: LICENSE
 Crates: fontconfig-parser 0.5.9
 ==============================================================================
@@ -9227,7 +9462,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #132
+License text #134
 Source file names: LICENSE
 Crates: fontdb 0.23.0, fontdb 0.24.0
 ==============================================================================
@@ -9254,7 +9489,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #133
+License text #135
 Source file names: LICENSE-APACHE
 Crates: font-types 0.11.3, read-fonts 0.37.0, skrifa 0.40.0
 ==============================================================================
@@ -9327,7 +9562,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #134
+License text #136
 Source file names: LICENSE-MIT
 Crates: font-types 0.11.3, read-fonts 0.37.0, skrifa 0.40.0
 ==============================================================================
@@ -9358,7 +9593,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #135
+License text #137
 Source file names: LICENSE-APACHE
 Crates: font-types 0.12.7, read-fonts 0.41.0, read-fonts 0.47.0, skrifa 0.44.0, skrifa 0.50.0
 ==============================================================================
@@ -9431,7 +9666,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #136
+License text #138
 Source file names: LICENSE-MIT
 Crates: font-types 0.12.7, read-fonts 0.41.0, read-fonts 0.47.0, skrifa 0.44.0, skrifa 0.50.0
 ==============================================================================
@@ -9462,7 +9697,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #137
+License text #139
 Source file names: LICENSE-MIT
 Crates: foreign-types 0.5.0, foreign-types-macros 0.2.4, foreign-types-shared 0.3.1
 ==============================================================================
@@ -9487,7 +9722,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #138
+License text #140
 Source file names: LICENSE-MIT
 Crates: form_urlencoded 1.2.3
 ==============================================================================
@@ -9518,7 +9753,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #139
+License text #141
 Source file names: LICENSE
 Crates: freetype-sys 0.20.1
 ==============================================================================
@@ -9545,38 +9780,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #140
-Source file names: LICENSE-MIT
-Crates: futf 0.1.5, tendril 0.4.3
-==============================================================================
-Copyright (c) 2015 Keegan McAllister
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-License text #141
+License text #142
 Source file names: LICENSE-APACHE
 Crates: futures 0.3.34, futures-channel 0.3.34, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-macro 0.3.34, futures-sink 0.3.34, futures-task 0.3.34, futures-util 0.3.34
 ==============================================================================
@@ -9784,7 +9988,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #142
+License text #143
 Source file names: LICENSE-MIT
 Crates: futures 0.3.34, futures-channel 0.3.34, futures-core 0.3.34, futures-executor 0.3.34, futures-io 0.3.34, futures-macro 0.3.34, futures-sink 0.3.34, futures-task 0.3.34, futures-util 0.3.34
 ==============================================================================
@@ -9816,7 +10020,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #143
+License text #144
 Source file names: LICENSE-MIT
 Crates: getrandom 0.2.17
 ==============================================================================
@@ -9848,7 +10052,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #144
+License text #145
 Source file names: LICENSE-APACHE
 Crates: getrandom 0.2.17, getrandom 0.3.4, getrandom 0.4.4, rand_chacha 0.3.1
 ==============================================================================
@@ -10055,7 +10259,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #145
+License text #146
 Source file names: LICENSE-MIT
 Crates: getrandom 0.3.4
 ==============================================================================
@@ -10087,7 +10291,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #146
+License text #147
 Source file names: LICENSE-MIT
 Crates: getrandom 0.4.4
 ==============================================================================
@@ -10119,7 +10323,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #147
+License text #148
 Source file names: LICENSE-MIT
 Crates: gif 0.14.2
 ==============================================================================
@@ -10146,7 +10350,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #148
+License text #149
 Source file names: LICENSE-MIT
 Crates: gimli 0.34.1, heck 0.4.1, heck 0.5.0, unicode-bidi 0.3.18, unicode-properties 0.1.3, unicode-segmentation 1.14.0, unicode-width 0.2.3
 ==============================================================================
@@ -10177,7 +10381,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #149
+License text #150
 Source file names: LICENSE-ZLIB
 Crates: glow 0.18.0
 ==============================================================================
@@ -10198,7 +10402,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-License text #150
+License text #151
 Source file names: LICENSE
 Crates: glutin_wgl_sys 0.6.1
 ==============================================================================
@@ -10405,7 +10609,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #151
+License text #152
 Source file names: LICENSE-APACHE
 Crates: gpu-allocator 0.28.0
 ==============================================================================
@@ -10612,7 +10816,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #152
+License text #153
 Source file names: LICENSE-MIT
 Crates: gpu-allocator 0.28.0
 ==============================================================================
@@ -10625,7 +10829,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #153
+License text #154
 Source file names: LICENSE-APACHE
 Crates: gpui 0.3.0, gpui_derive_refineable 0.3.0, gpui_http_client 0.3.0, gpui_platform 0.3.0, gpui_platform_apple 0.3.0, gpui_platform_ios 0.3.0, gpui_platform_linux 0.3.0, gpui_platform_macos 0.3.0, gpui_platform_web 0.3.0, gpui_platform_windows 0.3.0, gpui_refineable 0.3.0, gpui_renderer_d3d11 0.3.0, gpui_renderer_wgpu 0.3.0, gpui_scheduler 0.3.0, gpui_shared_string 0.3.0, gpui_sum_tree 0.3.0, gpui_util 0.3.0, gpui-macros 0.3.0
 ==============================================================================
@@ -10853,7 +11057,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 ==============================================================================
-License text #154
+License text #155
 Source file names: LICENSE-MIT
 Crates: half 2.7.1, linebender_resource_handle 0.1.1
 ==============================================================================
@@ -10878,7 +11082,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #155
+License text #156
 Source file names: LICENSE.APACHE, LICENSE-APACHE
 Crates: half 2.7.1, linebender_resource_handle 0.1.1, naga 31.0.1, naga-types 31.0.1, range-alloc 0.1.5, resvg 0.49.0, usvg 0.49.0, wgpu 31.0.1, wgpu-core 31.0.1, wgpu-core-deps-apple 31.0.1, wgpu-core-deps-emscripten 31.0.1, wgpu-core-deps-linux-android-bsd 31.0.1, wgpu-core-deps-wasm 31.0.1, wgpu-core-deps-windows 31.0.1, wgpu-hal 31.0.1, wgpu-naga-bridge 31.0.1, wgpu-sync 31.0.1, wgpu-types 31.0.1
 ==============================================================================
@@ -11060,7 +11264,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 ==============================================================================
-License text #156
+License text #157
 Source file names: LICENSE
 Crates: harfrust 0.12.0
 ==============================================================================
@@ -11088,7 +11292,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #157
+License text #158
 Source file names: LICENSE-APACHE
 Crates: hashlink 0.12.3
 ==============================================================================
@@ -11295,7 +11499,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #158
+License text #159
 Source file names: LICENSE-MIT
 Crates: hashlink 0.12.3
 ==============================================================================
@@ -11327,7 +11531,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #159
+License text #160
 Source file names: LICENSE-MIT
 Crates: hex 0.4.3
 ==============================================================================
@@ -11353,7 +11557,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #160
+License text #161
 Source file names: LICENSE-APACHE
 Crates: hkdf 0.13.0
 ==============================================================================
@@ -11560,7 +11764,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #161
+License text #162
 Source file names: LICENSE-MIT
 Crates: hkdf 0.13.0
 ==============================================================================
@@ -11592,7 +11796,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #162
+License text #163
 Source file names: LICENSE-MIT
 Crates: hmac 0.13.0
 ==============================================================================
@@ -11623,9 +11827,9 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #163
+License text #164
 Source file names: LICENSE-MIT
-Crates: html5ever 0.29.1, markup5ever 0.14.1
+Crates: html5ever 0.40.1, markup5ever 0.40.0, web_atoms 0.3.0
 ==============================================================================
 Copyright (c) 2014 The html5ever Project Developers
 
@@ -11654,7 +11858,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #164
+License text #165
 Source file names: LICENSE-APACHE
 Crates: http 1.6.0
 ==============================================================================
@@ -11861,7 +12065,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #165
+License text #166
 Source file names: LICENSE-MIT
 Crates: http 1.6.0
 ==============================================================================
@@ -11892,7 +12096,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #166
+License text #167
 Source file names: LICENSE-MIT
 Crates: httparse 1.10.1, num_cpus 1.17.0
 ==============================================================================
@@ -11917,7 +12121,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #167
+License text #168
 Source file names: LICENSE
 Crates: http-body 1.1.0, http-body-util 0.1.5
 ==============================================================================
@@ -11948,7 +12152,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #168
+License text #169
 Source file names: LICENSE
 Crates: hyper 1.13.1
 ==============================================================================
@@ -11973,7 +12177,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #169
+License text #170
 Source file names: LICENSE-ISC
 Crates: hyper-rustls 0.27.11, rustls 0.23.49
 ==============================================================================
@@ -11994,7 +12198,7 @@ ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ==============================================================================
-License text #170
+License text #171
 Source file names: LICENSE-MIT
 Crates: hyper-rustls 0.27.11, rustls 0.23.49
 ==============================================================================
@@ -12025,7 +12229,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #171
+License text #172
 Source file names: LICENSE
 Crates: hyper-util 0.1.22
 ==============================================================================
@@ -12050,7 +12254,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #172
+License text #173
 Source file names: LICENSE-APACHE
 Crates: iana-time-zone 0.1.65, iana-time-zone-haiku 0.1.2
 ==============================================================================
@@ -12257,7 +12461,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #173
+License text #174
 Source file names: LICENSE-MIT
 Crates: iana-time-zone 0.1.65, iana-time-zone-haiku 0.1.2
 ==============================================================================
@@ -12288,7 +12492,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #174
+License text #175
 Source file names: LICENSE
 Crates: icu_collections 2.4.0, icu_locale_core 2.4.0, icu_locale_fallback 2.4.0, icu_locale_fallback_data 2.4.0, icu_normalizer 2.4.0, icu_normalizer_data 2.4.0, icu_properties 2.4.0, icu_properties_data 2.4.0, icu_provider 2.4.0, icu_segmenter 2.4.0, icu_segmenter_data 2.4.0, litemap 0.8.3, potential_utf 0.1.6, tinystr 0.8.5, writeable 0.6.4, yoke 0.8.4, yoke-derive 0.8.4, zerofrom 0.1.8, zerofrom-derive 0.1.8, zerotrie 0.2.5, zerovec 0.11.9, zerovec-derive 0.11.7
 ==============================================================================
@@ -12340,7 +12544,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
 ==============================================================================
-License text #175
+License text #176
 Source file names: LICENSE-MIT
 Crates: idna_adapter 1.2.2
 ==============================================================================
@@ -12369,33 +12573,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-License text #176
-Source file names: LICENSE
-Crates: imagesize 0.14.0
-==============================================================================
-MIT License
-
-Copyright (c) 2017 Maiddog
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ==============================================================================
 License text #177
@@ -12457,6 +12634,44 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 License text #179
+Source file names: LICENSE
+Crates: inotify 0.11.5
+==============================================================================
+Copyright (c) Hanno Braun and contributors
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+
+==============================================================================
+License text #180
+Source file names: LICENSE
+Crates: inotify-sys 0.1.8
+==============================================================================
+Copyright (c) Hanno Braun and contributors
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+
+==============================================================================
+License text #181
 Source file names: LICENSE-MIT
 Crates: inout 0.2.6
 ==============================================================================
@@ -12488,7 +12703,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #180
+License text #182
 Source file names: LICENSE-APACHE
 Crates: ipnet 2.12.3
 ==============================================================================
@@ -12695,7 +12910,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #181
+License text #183
 Source file names: LICENSE-MIT
 Crates: ipnet 2.12.3
 ==============================================================================
@@ -12708,7 +12923,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #182
+License text #184
 Source file names: LICENSE
 Crates: is-docker 0.2.0, is-wsl 0.4.0
 ==============================================================================
@@ -12735,7 +12950,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #183
+License text #185
 Source file names: LICENSE-MIT
 Crates: jni-sys 0.3.1, jni-sys 0.4.1
 ==============================================================================
@@ -12760,7 +12975,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #184
+License text #186
 Source file names: LICENSE
 Crates: kamadak-exif 0.6.2
 ==============================================================================
@@ -12789,7 +13004,32 @@ OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGE.
 
 ==============================================================================
-License text #185
+License text #187
+Source file names: LICENSE
+Crates: kqueue 1.2.1, kqueue-sys 1.1.2
+==============================================================================
+Copyright (c) 2016 William Orr <will@worrbase.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+License text #188
 Source file names: LICENSE-MIT
 Crates: kurbo 0.13.2, polycool 0.4.0
 ==============================================================================
@@ -12820,7 +13060,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #186
+License text #189
 Source file names: LICENSE-BSD-3-Clause
 Crates: lebe 0.5.3
 ==============================================================================
@@ -12852,7 +13092,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
 USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License text #187
+License text #190
 Source file names: LICENSE-MIT
 Crates: libc 0.2.191
 ==============================================================================
@@ -12883,7 +13123,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #188
+License text #191
 Source file names: LICENSE-MIT
 Crates: libfuzzer-sys 0.4.13, rayon 1.12.0, rayon-core 1.13.0
 ==============================================================================
@@ -12914,7 +13154,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #189
+License text #192
 Source file names: LICENSE
 Crates: libloading 0.8.9
 ==============================================================================
@@ -12932,7 +13172,7 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 THIS SOFTWARE.
 
 ==============================================================================
-License text #190
+License text #193
 Source file names: LICENSE.txt
 Crates: libm 0.2.16
 ==============================================================================
@@ -13196,7 +13436,7 @@ have been licensed under extremely permissive terms.
 Copyright notices are retained in src/* files where relevant.
 
 ==============================================================================
-License text #191
+License text #194
 Source file names: LICENSE
 Crates: libredox 0.1.25
 ==============================================================================
@@ -13223,9 +13463,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #192
+License text #195
 Source file names: LICENSE
-Crates: libsqlite3-sys 0.39.1, rusqlite 0.41.1
+Crates: libsqlite3-sys 0.41.0, rusqlite 0.44.0
 ==============================================================================
 Copyright (c) 2014 The rusqlite developers
 
@@ -13248,7 +13488,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #193
+License text #196
 Source file names: LICENSE-Apache-2.0_WITH_LLVM-exception
 Crates: linux-raw-sys 0.12.1, rustix 1.1.6, wasi 0.11.1+wasi-snapshot-preview1, wasip2 1.0.4+wasi-0.2.12, wit-bindgen 0.57.1
 ==============================================================================
@@ -13472,7 +13712,7 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 
 ==============================================================================
-License text #194
+License text #197
 Source file names: LICENSE-MIT
 Crates: litrs 1.1.0
 ==============================================================================
@@ -13503,7 +13743,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #195
+License text #198
 Source file names: LICENSE-MIT
 Crates: lock_api 0.4.14, parking_lot 0.12.5, parking_lot_core 0.9.12, rustc_version 0.4.1
 ==============================================================================
@@ -13534,7 +13774,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #196
+License text #199
 Source file names: LICENSE
 Crates: loop9 0.1.5
 ==============================================================================
@@ -13547,7 +13787,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #197
+License text #200
 Source file names: LICENSE-MIT
 Crates: lru-slab 0.1.3
 ==============================================================================
@@ -13560,7 +13800,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #198
+License text #201
 Source file names: LICENSE-ZLIB
 Crates: lru-slab 0.1.3
 ==============================================================================
@@ -13585,7 +13825,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-License text #199
+License text #202
 Source file names: LICENSE-BSD
 Crates: mach2 0.6.0
 ==============================================================================
@@ -13614,7 +13854,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License text #200
+License text #203
 Source file names: LICENSE-MIT
 Crates: mach2 0.6.0
 ==============================================================================
@@ -13645,7 +13885,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #201
+License text #204
 Source file names: LICENSE-APACHE
 Crates: macro_rules_attribute 0.2.3, macro_rules_attribute-proc_macro 0.2.3
 ==============================================================================
@@ -13852,7 +14092,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #202
+License text #205
 Source file names: LICENSE-MIT
 Crates: macro_rules_attribute 0.2.3, macro_rules_attribute-proc_macro 0.2.3
 ==============================================================================
@@ -13879,7 +14119,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #203
+License text #206
 Source file names: LICENSE-ZLIB
 Crates: macro_rules_attribute 0.2.3, macro_rules_attribute-proc_macro 0.2.3
 ==============================================================================
@@ -13904,7 +14144,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-License text #204
+License text #207
 Source file names: LICENSE
 Crates: maybe-rayon 0.1.1
 ==============================================================================
@@ -13931,7 +14171,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #205
+License text #208
 Source file names: LICENSE-MIT
 Crates: md-5 0.11.0, sha2 0.11.3
 ==============================================================================
@@ -13965,7 +14205,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #206
+License text #209
 Source file names: LICENSE-APACHE
 Crates: memmap2 0.9.12
 ==============================================================================
@@ -14172,7 +14412,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #207
+License text #210
 Source file names: LICENSE-MIT
 Crates: memmap2 0.9.12
 ==============================================================================
@@ -14204,7 +14444,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #208
+License text #211
 Source file names: LICENSE
 Crates: memoffset 0.9.1
 ==============================================================================
@@ -14229,7 +14469,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #209
+License text #212
 Source file names: LICENSE
 Crates: miniz_oxide 0.8.9, miniz_oxide 0.9.1
 ==============================================================================
@@ -14260,7 +14500,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #210
+License text #213
 Source file names: LICENSE-MIT.md
 Crates: miniz_oxide 0.8.9, miniz_oxide 0.9.1
 ==============================================================================
@@ -14290,7 +14530,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #211
+License text #214
 Source file names: LICENSE-ZLIB.md
 Crates: miniz_oxide 0.8.9, miniz_oxide 0.9.1
 ==============================================================================
@@ -14310,7 +14550,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-License text #212
+License text #215
 Source file names: LICENSE
 Crates: mio 1.2.6
 ==============================================================================
@@ -14335,7 +14575,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #213
+License text #216
 Source file names: LICENSE.md
 Crates: moxcms 0.8.2, pxfm 0.2.2
 ==============================================================================
@@ -14367,7 +14607,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License text #214
+License text #217
 Source file names: LICENSE-APACHE.md
 Crates: moxcms 0.8.2, pxfm 0.2.2
 ==============================================================================
@@ -14574,7 +14814,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #215
+License text #218
 Source file names: LICENSE-MIT
 Crates: multiversion 0.8.1, multiversion-macros 0.8.1
 ==============================================================================
@@ -14587,7 +14827,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #216
+License text #219
 Source file names: LICENSE
 Crates: mutate_once 0.1.2
 ==============================================================================
@@ -14616,7 +14856,7 @@ OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 SUCH DAMAGE.
 
 ==============================================================================
-License text #217
+License text #220
 Source file names: LICENSE.MIT
 Crates: naga 31.0.1, naga-types 31.0.1, wgpu 31.0.1, wgpu-core 31.0.1, wgpu-core-deps-apple 31.0.1, wgpu-core-deps-emscripten 31.0.1, wgpu-core-deps-linux-android-bsd 31.0.1, wgpu-core-deps-wasm 31.0.1, wgpu-core-deps-windows 31.0.1, wgpu-hal 31.0.1, wgpu-naga-bridge 31.0.1, wgpu-sync 31.0.1, wgpu-types 31.0.1
 ==============================================================================
@@ -14643,7 +14883,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #218
+License text #221
 Source file names: LICENSE-MIT
 Crates: new_debug_unreachable 1.0.6, ordered-float 5.5.1
 ==============================================================================
@@ -14674,7 +14914,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #219
+License text #222
 Source file names: LICENSE-MIT
 Crates: no_std_io2 0.9.4
 ==============================================================================
@@ -14699,7 +14939,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #220
+License text #223
 Source file names: LICENSE
 Crates: nom 8.0.0
 ==============================================================================
@@ -14725,7 +14965,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #221
+License text #224
 Source file names: LICENSE
 Crates: noop_proc_macro 0.3.0
 ==============================================================================
@@ -14752,7 +14992,54 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #222
+License text #225
+Source file names: LICENSE-CC0
+Crates: notify 9.0.1
+==============================================================================
+Creative Commons CC0 1.0 Universal
+
+<<beginOptional;name=ccOptionalIntro>> CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE LEGAL SERVICES. DISTRIBUTION OF THIS DOCUMENT DOES NOT CREATE AN ATTORNEY-CLIENT RELATIONSHIP. CREATIVE COMMONS PROVIDES THIS INFORMATION ON AN "AS-IS" BASIS. CREATIVE COMMONS MAKES NO WARRANTIES REGARDING THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED HEREUNDER, AND DISCLAIMS LIABILITY FOR DAMAGES RESULTING FROM THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED HEREUNDER.  <<endOptional>>
+
+Statement of Purpose
+
+The laws of most jurisdictions throughout the world automatically confer exclusive Copyright and Related Rights (defined below) upon the creator and subsequent owner(s) (each and all, an "owner") of an original work of authorship and/or a database (each, a "Work").
+
+Certain owners wish to permanently relinquish those rights to a Work for the purpose of contributing to a commons of creative, cultural and scientific works ("Commons") that the public can reliably and without fear of later claims of infringement build upon, modify, incorporate in other works, reuse and redistribute as freely as possible in any form whatsoever and for any purposes, including without limitation commercial purposes. These owners may contribute to the Commons to promote the ideal of a free culture and the further production of creative, cultural and scientific works, or to gain reputation or greater distribution for their Work in part through the use and efforts of others.
+
+For these and/or other purposes and motivations, and without any expectation of additional consideration or compensation, the person associating CC0 with a Work (the "Affirmer"), to the extent that he or she is an owner of Copyright and Related Rights in the Work, voluntarily elects to apply CC0 to the Work and publicly distribute the Work under its terms, with knowledge of his or her Copyright and Related Rights in the Work and the meaning and intended legal effect of CC0 on those rights.
+
+1. Copyright and Related Rights. A Work made available under CC0 may be protected by copyright and related or neighboring rights ("Copyright and Related Rights"). Copyright and Related Rights include, but are not limited to, the following:
+
+     i. the right to reproduce, adapt, distribute, perform, display, communicate, and translate a Work;
+
+     ii. moral rights retained by the original author(s) and/or performer(s);
+
+     iii. publicity and privacy rights pertaining to a person's image or likeness depicted in a Work;
+
+     iv. rights protecting against unfair competition in regards to a Work, subject to the limitations in paragraph 4(a), below;
+
+     v. rights protecting the extraction, dissemination, use and reuse of data in a Work;
+
+     vi. database rights (such as those arising under Directive 96/9/EC of the European Parliament and of the Council of 11 March 1996 on the legal protection of databases, and under any national implementation thereof, including any amended or successor version of such directive); and
+
+     vii. other similar, equivalent or corresponding rights throughout the world based on applicable law or treaty, and any national implementations thereof.
+
+2. Waiver. To the greatest extent permitted by, but not in contravention of, applicable law, Affirmer hereby overtly, fully, permanently, irrevocably and unconditionally waives, abandons, and surrenders all of Affirmer's Copyright and Related Rights and associated claims and causes of action, whether now known or unknown (including existing as well as future claims and causes of action), in the Work (i) in all territories worldwide, (ii) for the maximum duration provided by applicable law or treaty (including future time extensions), (iii) in any current or future medium and for any number of copies, and (iv) for any purpose whatsoever, including without limitation commercial, advertising or promotional purposes (the "Waiver"). Affirmer makes the Waiver for the benefit of each member of the public at large and to the detriment of Affirmer's heirs and successors, fully intending that such Waiver shall not be subject to revocation, rescission, cancellation, termination, or any other legal or equitable action to disrupt the quiet enjoyment of the Work by the public as contemplated by Affirmer's express Statement of Purpose.
+
+3. Public License Fallback. Should any part of the Waiver for any reason be judged legally invalid or ineffective under applicable law, then the Waiver shall be preserved to the maximum extent permitted taking into account Affirmer's express Statement of Purpose. In addition, to the extent the Waiver is so judged Affirmer hereby grants to each affected person a royalty-free, non transferable, non sublicensable, non exclusive, irrevocable and unconditional license to exercise Affirmer's Copyright and Related Rights in the Work (i) in all territories worldwide, (ii) for the maximum duration provided by applicable law or treaty (including future time extensions), (iii) in any current or future medium and for any number of copies, and (iv) for any purpose whatsoever, including without limitation commercial, advertising or promotional purposes (the "License"). The License shall be deemed effective as of the date CC0 was applied by Affirmer to the Work. Should any part of the License for any reason be judged legally invalid or ineffective under applicable law, such partial invalidity or ineffectiveness shall not invalidate the remainder of the License, and in such case Affirmer hereby affirms that he or she will not (i) exercise any of his or her remaining Copyright and Related Rights in the Work or (ii) assert any associated claims and causes of action with respect to the Work, in either case contrary to Affirmer's express Statement of Purpose.
+
+4. Limitations and Disclaimers.
+
+     a. No trademark or patent rights held by Affirmer are waived, abandoned, surrendered, licensed or otherwise affected by this document.
+
+     b. Affirmer offers the Work as-is and makes no representations or warranties of any kind concerning the Work, express, implied, statutory or otherwise, including without limitation warranties of title, merchantability, fitness for a particular purpose, non infringement, or the absence of latent or other defects, accuracy, or the present or absence of errors, whether or not discoverable, all to the greatest extent permissible under applicable law.
+
+     c. Affirmer disclaims responsibility for clearing rights of other persons that may apply to the Work or any use thereof, including without limitation any person's Copyright and Related Rights in the Work. Further, Affirmer disclaims responsibility for obtaining any necessary consents, permissions or other rights required for any use of the Work.
+
+     d. Affirmer understands and acknowledges that Creative Commons is not a party to this document and has no duty or obligation with respect to this CC0 or use of the Work.
+
+==============================================================================
+License text #226
 Source file names: LICENSE-MIT
 Crates: notify-rust 4.19.0
 ==============================================================================
@@ -14779,7 +15066,245 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #223
+License text #227
+Source file names: LICENSE-APACHE
+Crates: notify-types 2.3.1
+==============================================================================
+Apache License
+                        Version 2.0, January 2004
+                     http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+   "License" shall mean the terms and conditions for use, reproduction,
+   and distribution as defined by Sections 1 through 9 of this document.
+
+   "Licensor" shall mean the copyright owner or entity authorized by
+   the copyright owner that is granting the License.
+
+   "Legal Entity" shall mean the union of the acting entity and all
+   other entities that control, are controlled by, or are under common
+   control with that entity. For the purposes of this definition,
+   "control" means (i) the power, direct or indirect, to cause the
+   direction or management of such entity, whether by contract or
+   otherwise, or (ii) ownership of fifty percent (50%) or more of the
+   outstanding shares, or (iii) beneficial ownership of such entity.
+
+   "You" (or "Your") shall mean an individual or Legal Entity
+   exercising permissions granted by this License.
+
+   "Source" form shall mean the preferred form for making modifications,
+   including but not limited to software source code, documentation
+   source, and configuration files.
+
+   "Object" form shall mean any form resulting from mechanical
+   transformation or translation of a Source form, including but
+   not limited to compiled object code, generated documentation,
+   and conversions to other media types.
+
+   "Work" shall mean the work of authorship, whether in Source or
+   Object form, made available under the License, as indicated by a
+   copyright notice that is included in or attached to the work
+   (an example is provided in the Appendix below).
+
+   "Derivative Works" shall mean any work, whether in Source or Object
+   form, that is based on (or derived from) the Work and for which the
+   editorial revisions, annotations, elaborations, or other modifications
+   represent, as a whole, an original work of authorship. For the purposes
+   of this License, Derivative Works shall not include works that remain
+   separable from, or merely link (or bind by name) to the interfaces of,
+   the Work and Derivative Works thereof.
+
+   "Contribution" shall mean any work of authorship, including
+   the original version of the Work and any modifications or additions
+   to that Work or Derivative Works thereof, that is intentionally
+   submitted to Licensor for inclusion in the Work by the copyright owner
+   or by an individual or Legal Entity authorized to submit on behalf of
+   the copyright owner. For the purposes of this definition, "submitted"
+   means any form of electronic, verbal, or written communication sent
+   to the Licensor or its representatives, including but not limited to
+   communication on electronic mailing lists, source code control systems,
+   and issue tracking systems that are managed by, or on behalf of, the
+   Licensor for the purpose of discussing and improving the Work, but
+   excluding communication that is conspicuously marked or otherwise
+   designated in writing by the copyright owner as "Not a Contribution."
+
+   "Contributor" shall mean Licensor and any individual or Legal Entity
+   on behalf of whom a Contribution has been received by Licensor and
+   subsequently incorporated within the Work.
+
+2. Grant of Copyright License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   copyright license to reproduce, prepare Derivative Works of,
+   publicly display, publicly perform, sublicense, and distribute the
+   Work and such Derivative Works in Source or Object form.
+
+3. Grant of Patent License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   (except as stated in this section) patent license to make, have made,
+   use, offer to sell, sell, import, and otherwise transfer the Work,
+   where such license applies only to those patent claims licensable
+   by such Contributor that are necessarily infringed by their
+   Contribution(s) alone or by combination of their Contribution(s)
+   with the Work to which such Contribution(s) was submitted. If You
+   institute patent litigation against any entity (including a
+   cross-claim or counterclaim in a lawsuit) alleging that the Work
+   or a Contribution incorporated within the Work constitutes direct
+   or contributory patent infringement, then any patent licenses
+   granted to You under this License for that Work shall terminate
+   as of the date such litigation is filed.
+
+4. Redistribution. You may reproduce and distribute copies of the
+   Work or Derivative Works thereof in any medium, with or without
+   modifications, and in Source or Object form, provided that You
+   meet the following conditions:
+
+   (a) You must give any other recipients of the Work or
+       Derivative Works a copy of this License; and
+
+   (b) You must cause any modified files to carry prominent notices
+       stating that You changed the files; and
+
+   (c) You must retain, in the Source form of any Derivative Works
+       that You distribute, all copyright, patent, trademark, and
+       attribution notices from the Source form of the Work,
+       excluding those notices that do not pertain to any part of
+       the Derivative Works; and
+
+   (d) If the Work includes a "NOTICE" text file as part of its
+       distribution, then any Derivative Works that You distribute must
+       include a readable copy of the attribution notices contained
+       within such NOTICE file, excluding those notices that do not
+       pertain to any part of the Derivative Works, in at least one
+       of the following places: within a NOTICE text file distributed
+       as part of the Derivative Works; within the Source form or
+       documentation, if provided along with the Derivative Works; or,
+       within a display generated by the Derivative Works, if and
+       wherever such third-party notices normally appear. The contents
+       of the NOTICE file are for informational purposes only and
+       do not modify the License. You may add Your own attribution
+       notices within Derivative Works that You distribute, alongside
+       or as an addendum to the NOTICE text from the Work, provided
+       that such additional attribution notices cannot be construed
+       as modifying the License.
+
+   You may add Your own copyright statement to Your modifications and
+   may provide additional or different license terms and conditions
+   for use, reproduction, or distribution of Your modifications, or
+   for any such Derivative Works as a whole, provided Your use,
+   reproduction, and distribution of the Work otherwise complies with
+   the conditions stated in this License.
+
+5. Submission of Contributions. Unless You explicitly state otherwise,
+   any Contribution intentionally submitted for inclusion in the Work
+   by You to the Licensor shall be under the terms and conditions of
+   this License, without any additional terms or conditions.
+   Notwithstanding the above, nothing herein shall supersede or modify
+   the terms of any separate license agreement you may have executed
+   with Licensor regarding such Contributions.
+
+6. Trademarks. This License does not grant permission to use the trade
+   names, trademarks, service marks, or product names of the Licensor,
+   except as required for reasonable and customary use in describing the
+   origin of the Work and reproducing the content of the NOTICE file.
+
+7. Disclaimer of Warranty. Unless required by applicable law or
+   agreed to in writing, Licensor provides the Work (and each
+   Contributor provides its Contributions) on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+   implied, including, without limitation, any warranties or conditions
+   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+   PARTICULAR PURPOSE. You are solely responsible for determining the
+   appropriateness of using or redistributing the Work and assume any
+   risks associated with Your exercise of permissions under this License.
+
+8. Limitation of Liability. In no event and under no legal theory,
+   whether in tort (including negligence), contract, or otherwise,
+   unless required by applicable law (such as deliberate and grossly
+   negligent acts) or agreed to in writing, shall any Contributor be
+   liable to You for damages, including any direct, indirect, special,
+   incidental, or consequential damages of any character arising as a
+   result of this License or out of the use or inability to use the
+   Work (including but not limited to damages for loss of goodwill,
+   work stoppage, computer failure or malfunction, or any and all
+   other commercial damages or losses), even if such Contributor
+   has been advised of the possibility of such damages.
+
+9. Accepting Warranty or Additional Liability. While redistributing
+   the Work or Derivative Works thereof, You may choose to offer,
+   and charge a fee for, acceptance of support, warranty, indemnity,
+   or other liability obligations and/or rights consistent with this
+   License. However, in accepting such obligations, You may act only
+   on Your own behalf and on Your sole responsibility, not on behalf
+   of any other Contributor, and only if You agree to indemnify,
+   defend, and hold each Contributor harmless for any liability
+   incurred by, or claims asserted against, such Contributor by reason
+   of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+   To apply the Apache License to your work, attach the following
+   boilerplate notice, with the fields enclosed by brackets "[]"
+   replaced with your own identifying information. (Don't include
+   the brackets!)  The text should be enclosed in the appropriate
+   comment syntax for the file format. We also recommend that a
+   file or class name and description of purpose be included on the
+   same "printed page" as the copyright notice for easier
+   identification within third-party archives.
+
+Copyright 2023 Notify Contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+==============================================================================
+License text #228
+Source file names: LICENSE-MIT
+Crates: notify-types 2.3.1
+==============================================================================
+Copyright (c) 2023 Notify Contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+License text #229
 Source file names: LICENSE-APACHE
 Crates: ntapi 0.4.3
 ==============================================================================
@@ -14986,7 +15511,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #224
+License text #230
 Source file names: LICENSE-MIT
 Crates: ntapi 0.4.3
 ==============================================================================
@@ -15009,7 +15534,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #225
+License text #231
 Source file names: LICENSE-MIT
 Crates: num-conv 0.2.2
 ==============================================================================
@@ -15034,7 +15559,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #226
+License text #232
 Source file names: LICENSE-MIT
 Crates: object 0.40.0
 ==============================================================================
@@ -15065,7 +15590,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #227
+License text #233
 Source file names: LICENSE
 Crates: oo7 0.7.3
 ==============================================================================
@@ -15092,7 +15617,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #228
+License text #234
 Source file names: LICENSE.md
 Crates: open 5.4.5
 ==============================================================================
@@ -15123,7 +15648,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #229
+License text #235
 Source file names: LICENSE.txt
 Crates: option-ext 0.2.0
 ==============================================================================
@@ -15502,7 +16027,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 ==============================================================================
-License text #230
+License text #236
 Source file names: LICENSE-THIRD-PARTY
 Crates: parking 2.2.1
 ==============================================================================
@@ -15517,7 +16042,7 @@ option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 
 ==============================================================================
-License text #231
+License text #237
 Source file names: LICENSE-MIT
 Crates: pbkdf2 0.13.0
 ==============================================================================
@@ -15549,9 +16074,9 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #232
+License text #238
 Source file names: LICENSE
-Crates: phf 0.11.3, phf 0.13.1, phf_codegen 0.11.3, phf_generator 0.11.3, phf_generator 0.13.1, phf_macros 0.11.3, phf_macros 0.13.1, phf_shared 0.11.3, phf_shared 0.13.1
+Crates: phf 0.13.1, phf 0.14.0, phf_codegen 0.14.0, phf_generator 0.13.1, phf_generator 0.14.0, phf_macros 0.13.1, phf_macros 0.14.0, phf_shared 0.13.1, phf_shared 0.14.0
 ==============================================================================
 The MIT License (MIT)
 
@@ -15575,7 +16100,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #233
+License text #239
 Source file names: LICENSE
 Crates: pico-args 0.5.0
 ==============================================================================
@@ -15600,7 +16125,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #234
+License text #240
 Source file names: LICENSE-MIT
 Crates: png 0.18.1
 ==============================================================================
@@ -15631,7 +16156,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #235
+License text #241
 Source file names: LICENSE-MIT
 Crates: pollster 0.4.0
 ==============================================================================
@@ -15662,7 +16187,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #236
+License text #242
 Source file names: LICENSE-Apache
 Crates: powerfmt 0.2.1
 ==============================================================================
@@ -15869,7 +16394,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #237
+License text #243
 Source file names: LICENSE-MIT
 Crates: powerfmt 0.2.1
 ==============================================================================
@@ -15894,7 +16419,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #238
+License text #244
 Source file names: LICENSE-APACHE
 Crates: ppv-lite86 0.2.21
 ==============================================================================
@@ -16101,7 +16626,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #239
+License text #245
 Source file names: LICENSE-MIT
 Crates: ppv-lite86 0.2.21
 ==============================================================================
@@ -16132,7 +16657,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #240
+License text #246
 Source file names: LICENSE
 Crates: precomputed-hash 0.1.1
 ==============================================================================
@@ -16159,7 +16684,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #241
+License text #247
 Source file names: LICENSE-MIT
 Crates: presser 0.3.1
 ==============================================================================
@@ -16190,7 +16715,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #242
+License text #248
 Source file names: LICENSE
 Crates: psl-types 2.0.11
 ==============================================================================
@@ -16217,7 +16742,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #243
+License text #249
 Source file names: LICENSE
 Crates: publicsuffix 2.3.0
 ==============================================================================
@@ -16244,7 +16769,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #244
+License text #250
 Source file names: LICENSE-MIT
 Crates: qoi 0.4.1
 ==============================================================================
@@ -16275,7 +16800,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #245
+License text #251
 Source file names: LICENSE-MIT
 Crates: quick-error 2.0.1
 ==============================================================================
@@ -16300,7 +16825,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #246
+License text #252
 Source file names: LICENSE-MIT.md
 Crates: quick-xml 0.41.0
 ==============================================================================
@@ -16329,7 +16854,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #247
+License text #253
 Source file names: LICENSE-MIT
 Crates: quinn 0.11.12, quinn-proto 0.11.19, quinn-udp 0.5.16
 ==============================================================================
@@ -16342,7 +16867,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #248
+License text #254
 Source file names: LICENSE-MIT
 Crates: rand 0.10.5, rand 0.8.8, rand 0.9.5, rand_chacha 0.3.1, rand_chacha 0.9.0, rand_core 0.6.4, rand_core 0.9.5
 ==============================================================================
@@ -16374,7 +16899,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #249
+License text #255
 Source file names: LICENSE-APACHE
 Crates: rand 0.10.5, rand 0.8.8, rand 0.9.5, rand_chacha 0.9.0
 ==============================================================================
@@ -16556,7 +17081,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ==============================================================================
-License text #250
+License text #256
 Source file names: LICENSE-MIT
 Crates: rand_core 0.10.1
 ==============================================================================
@@ -16587,7 +17112,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #251
+License text #257
 Source file names: LICENSE-APACHE
 Crates: rand_core 0.10.1, rand_core 0.6.4, rand_core 0.9.5, rand_pcg 0.10.3
 ==============================================================================
@@ -16780,7 +17305,7 @@ APPENDIX: How to apply the Apache License to your work.
    identification within third-party archives.
 
 ==============================================================================
-License text #252
+License text #258
 Source file names: LICENSE-MIT
 Crates: rand_pcg 0.10.3
 ==============================================================================
@@ -16812,7 +17337,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #253
+License text #259
 Source file names: LICENSE.MIT
 Crates: range-alloc 0.1.5
 ==============================================================================
@@ -16839,7 +17364,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #254
+License text #260
 Source file names: LICENSE-APACHE
 Crates: rangemap 1.10.0
 ==============================================================================
@@ -17035,7 +17560,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #255
+License text #261
 Source file names: LICENSE-MIT
 Crates: rangemap 1.10.0
 ==============================================================================
@@ -17048,7 +17573,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #256
+License text #262
 Source file names: LICENSE
 Crates: rav1e 0.8.1
 ==============================================================================
@@ -17079,7 +17604,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License text #257
+License text #263
 Source file names: LICENSE
 Crates: ravif 0.13.0
 ==============================================================================
@@ -17114,7 +17639,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License text #258
+License text #264
 Source file names: LICENSE-MIT.md
 Crates: raw-window-handle 0.6.2
 ==============================================================================
@@ -17141,7 +17666,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #259
+License text #265
 Source file names: LICENSE-ZLIB.md
 Crates: raw-window-handle 0.6.2
 ==============================================================================
@@ -17158,7 +17683,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-License text #260
+License text #266
 Source file names: LICENSE-MIT
 Crates: raw-window-metal 1.1.0, siphasher 1.0.5
 ==============================================================================
@@ -17181,7 +17706,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #261
+License text #267
 Source file names: LICENSE
 Crates: redox_syscall 0.5.18
 ==============================================================================
@@ -17209,7 +17734,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #262
+License text #268
 Source file names: LICENSE
 Crates: redox_users 0.5.3
 ==============================================================================
@@ -17236,7 +17761,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #263
+License text #269
 Source file names: LICENSE-MIT
 Crates: renderdoc-sys 1.1.0
 ==============================================================================
@@ -17267,7 +17792,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #264
+License text #270
 Source file names: LICENSE-APACHE
 Crates: reqwest 0.12.28
 ==============================================================================
@@ -17474,7 +17999,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #265
+License text #271
 Source file names: LICENSE-MIT
 Crates: reqwest 0.12.28
 ==============================================================================
@@ -17499,7 +18024,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #266
+License text #272
 Source file names: LICENSE-MIT
 Crates: resvg 0.49.0, usvg 0.49.0
 ==============================================================================
@@ -17530,7 +18055,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #267
+License text #273
 Source file names: LICENSE
 Crates: rgb 0.8.53
 ==============================================================================
@@ -17557,7 +18082,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #268
+License text #274
 Source file names: LICENSE
 Crates: ring 0.17.14
 ==============================================================================
@@ -17572,7 +18097,7 @@ See src/polyfill/once_cell/LICENSE-APACHE and src/polyfill/once_cell/LICENSE-MIT
 for the license to code that was sourced from the once_cell project.
 
 ==============================================================================
-License text #269
+License text #275
 Source file names: LICENSE-BoringSSL
 Crates: ring 0.17.14
 ==============================================================================
@@ -17849,7 +18374,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License text #270
+License text #276
 Source file names: LICENSE-other-bits
 Crates: ring 0.17.14
 ==============================================================================
@@ -17868,7 +18393,7 @@ OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ==============================================================================
-License text #271
+License text #277
 Source file names: LICENSE-MIT
 Crates: roxmltree 0.21.3
 ==============================================================================
@@ -17895,7 +18420,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #272
+License text #278
 Source file names: LICENSE-APACHE
 Crates: rustc-hash 2.1.5
 ==============================================================================
@@ -18077,7 +18602,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ==============================================================================
-License text #273
+License text #279
 Source file names: LICENSE-APACHE
 Crates: rustls-pki-types 1.16.0
 ==============================================================================
@@ -18284,7 +18809,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #274
+License text #280
 Source file names: LICENSE-MIT
 Crates: rustls-pki-types 1.16.0
 ==============================================================================
@@ -18315,7 +18840,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #275
+License text #281
 Source file names: LICENSE
 Crates: rustls-webpki 0.103.17
 ==============================================================================
@@ -18340,9 +18865,9 @@ The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
 
 ==============================================================================
-License text #276
-Source file names: LICENSE-BOOST
-Crates: ryu 1.0.23
+License text #282
+Source file names: LICENSE, LICENSE-BOOST
+Crates: ryu 1.0.23, xxhash-rust 0.8.21
 ==============================================================================
 Boost Software License - Version 1.0 - August 17th, 2003
 
@@ -18369,7 +18894,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #277
+License text #283
 Source file names: LICENSE-MIT
 Crates: same-file 1.0.6, winapi-util 0.1.11
 ==============================================================================
@@ -18396,7 +18921,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #278
+License text #284
 Source file names: LICENSE
 Crates: schemars 1.2.3, schemars_derive 1.2.3
 ==============================================================================
@@ -18423,7 +18948,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #279
+License text #285
 Source file names: LICENSE-MIT
 Crates: scopeguard 1.2.0
 ==============================================================================
@@ -18454,14 +18979,28 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #280
+License text #286
 Source file names: LICENSE
-Crates: scraper 0.21.0
+Crates: scraper 0.29.0
 ==============================================================================
-./../LICENSE
+Copyright © 2016, June McEnroe <june@causal.agency>
+Copyright © 2017, Vivek Kushwaha <yoursvivek@gmail.com>
+Copyright © 2024-2025, rust-scraper Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ==============================================================================
-License text #281
+License text #287
 Source file names: LICENSE-GPLv2
 Crates: self_cell 1.3.0
 ==============================================================================
@@ -18806,7 +19345,7 @@ library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 
 ==============================================================================
-License text #282
+License text #288
 Source file names: LICENSE-MIT
 Crates: serde_spanned 0.6.9, serde_spanned 1.1.3, toml 0.8.23, toml 1.2.3+spec-1.1.0, toml_datetime 0.6.11, toml_datetime 0.7.5+spec-1.1.0, toml_datetime 1.1.3+spec-1.1.0, toml_edit 0.22.27, toml_edit 0.23.10+spec-1.0.0, toml_parser 1.1.7+spec-1.1.0, toml_write 0.1.2, toml_writer 1.2.0+spec-1.1.0
 ==============================================================================
@@ -18831,7 +19370,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #283
+License text #289
 Source file names: LICENSE-APACHE
 Crates: serde_spanned 1.1.3, toml 1.2.3+spec-1.1.0, toml_datetime 1.1.3+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0, toml_writer 1.2.0+spec-1.1.0
 ==============================================================================
@@ -19038,7 +19577,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #284
+License text #290
 Source file names: LICENSE-MIT
 Crates: serde_urlencoded 0.7.1
 ==============================================================================
@@ -19069,7 +19608,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #285
+License text #291
 Source file names: LICENSE
 Crates: sha1_smol 1.0.1
 ==============================================================================
@@ -19135,7 +19674,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #286
+License text #292
 Source file names: LICENSE-APACHE
 Crates: shlex 2.0.1
 ==============================================================================
@@ -19154,7 +19693,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #287
+License text #293
 Source file names: LICENSE-MIT
 Crates: shlex 2.0.1
 ==============================================================================
@@ -19181,7 +19720,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #288
+License text #294
 Source file names: LICENSE-MIT
 Crates: signal-hook-registry 1.4.9
 ==============================================================================
@@ -19212,7 +19751,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #289
+License text #295
 Source file names: LICENSE
 Crates: simd_helpers 0.1.1
 ==============================================================================
@@ -19256,7 +19795,7 @@ with no additional terms or restrictions, including for commercial use and
 redistribution in downstream crates and applications.
 
 ==============================================================================
-License text #290
+License text #296
 Source file names: LICENSE.md
 Crates: simd-adler32 0.3.10
 ==============================================================================
@@ -19283,7 +19822,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #291
+License text #297
 Source file names: LICENSE-Apache
 Crates: simdutf8 0.1.5
 ==============================================================================
@@ -19465,7 +20004,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 ==============================================================================
-License text #292
+License text #298
 Source file names: LICENSE-MIT
 Crates: simdutf8 0.1.5
 ==============================================================================
@@ -19490,7 +20029,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #293
+License text #299
 Source file names: LICENSE-MIT
 Crates: simplecss 0.2.2, unicode-vo 0.1.0
 ==============================================================================
@@ -19517,7 +20056,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #294
+License text #300
 Source file names: COPYING
 Crates: siphasher 1.0.5
 ==============================================================================
@@ -19530,7 +20069,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 option.
 
 ==============================================================================
-License text #295
+License text #301
 Source file names: LICENSE
 Crates: slab 0.4.12
 ==============================================================================
@@ -19561,7 +20100,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #296
+License text #302
 Source file names: LICENSE
 Crates: slotmap 1.1.1
 ==============================================================================
@@ -19586,7 +20125,7 @@ the following restrictions:
  3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-License text #297
+License text #303
 Source file names: LICENSE-MIT
 Crates: smallvec 1.16.7
 ==============================================================================
@@ -19617,7 +20156,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #298
+License text #304
 Source file names: LICENSE
 Crates: spin 0.10.1, spin 0.9.9
 ==============================================================================
@@ -19644,9 +20183,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #299
+License text #305
 Source file names: LICENSE
-Crates: sqlite-wasm-rs 0.6.3
+Crates: sqlite-wasm-rs 0.7.1
 ==============================================================================
 MIT License
 
@@ -19671,7 +20210,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #300
+License text #306
 Source file names: LICENSE-MIT
 Crates: stable_deref_trait 1.2.1
 ==============================================================================
@@ -19702,7 +20241,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #301
+License text #307
 Source file names: LICENSE-MIT
 Crates: static_assertions 1.1.0
 ==============================================================================
@@ -19729,7 +20268,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #302
+License text #308
 Source file names: LICENSE
 Crates: strict-num 0.1.1
 ==============================================================================
@@ -19754,7 +20293,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #303
+License text #309
 Source file names: LICENSE
 Crates: strum 0.28.0, strum_macros 0.28.0
 ==============================================================================
@@ -19781,7 +20320,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #304
+License text #310
 Source file names: LICENSE
 Crates: subtle 2.6.1
 ==============================================================================
@@ -19816,7 +20355,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License text #305
+License text #311
 Source file names: LICENSE-MIT
 Crates: svgtypes 0.16.2, ttf-parser 0.25.1
 ==============================================================================
@@ -19841,7 +20380,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #306
+License text #312
 Source file names: LICENSE-MIT
 Crates: swash 0.2.11
 ==============================================================================
@@ -19872,7 +20411,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #307
+License text #313
 Source file names: LICENSE
 Crates: synstructure 0.14.0
 ==============================================================================
@@ -19885,7 +20424,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #308
+License text #314
 Source file names: LICENSE
 Crates: sysinfo 0.31.4
 ==============================================================================
@@ -19912,7 +20451,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #309
+License text #315
 Source file names: LICENSE-MIT
 Crates: sys-locale 0.3.2
 ==============================================================================
@@ -19939,7 +20478,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #310
+License text #316
 Source file names: LICENSE-MIT
 Crates: target-features 0.1.6
 ==============================================================================
@@ -19952,7 +20491,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #311
+License text #317
 Source file names: LICENSE.spdx
 Crates: tauri-winrt-notification 0.8.1
 ==============================================================================
@@ -19977,7 +20516,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/winrt-notification.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ==============================================================================
-License text #312
+License text #318
 Source file names: LICENSE_MIT
 Crates: tauri-winrt-notification 0.8.1
 ==============================================================================
@@ -20004,7 +20543,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #313
+License text #319
 Source file names: LICENSE-MIT
 Crates: tempfile 3.27.0
 ==============================================================================
@@ -20035,7 +20574,38 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #314
+License text #320
+Source file names: LICENSE-MIT
+Crates: tendril 0.5.1
+==============================================================================
+Copyright (c) 2015 Keegan McAllister
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
+License text #321
 Source file names: LICENSE
 Crates: tiff 0.11.3
 ==============================================================================
@@ -20062,7 +20632,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #315
+License text #322
 Source file names: LICENSE-MIT
 Crates: time 0.3.55, time-core 0.1.9, time-macros 0.2.32
 ==============================================================================
@@ -20087,7 +20657,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #316
+License text #323
 Source file names: LICENSE
 Crates: tiny-skia 0.12.0, tiny-skia-path 0.12.0
 ==============================================================================
@@ -20123,7 +20693,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License text #317
+License text #324
 Source file names: LICENSE-MIT.md
 Crates: tinyvec 1.13.3
 ==============================================================================
@@ -20134,7 +20704,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #318
+License text #325
 Source file names: LICENSE
 Crates: tokio 1.54.2, tokio-util 0.7.20
 ==============================================================================
@@ -20161,7 +20731,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #319
+License text #326
 Source file names: LICENSE-APACHE
 Crates: tokio-rustls 0.26.6
 ==============================================================================
@@ -20368,7 +20938,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #320
+License text #327
 Source file names: LICENSE-MIT
 Crates: tokio-rustls 0.26.6
 ==============================================================================
@@ -20399,7 +20969,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #321
+License text #328
 Source file names: LICENSE
 Crates: tower 0.5.3, tower-layer 0.3.3, tower-service 0.3.3
 ==============================================================================
@@ -20430,7 +21000,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #322
+License text #329
 Source file names: LICENSE
 Crates: tower-http 0.6.11
 ==============================================================================
@@ -20461,7 +21031,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #323
+License text #330
 Source file names: LICENSE
 Crates: tracing 0.1.45, tracing-attributes 0.1.32, tracing-core 0.1.37
 ==============================================================================
@@ -20492,7 +21062,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #324
+License text #331
 Source file names: LICENSE
 Crates: try-lock 0.2.5
 ==============================================================================
@@ -20518,14 +21088,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #325
+License text #332
 Source file names: LICENSE
 Crates: typenum 1.20.1
 ==============================================================================
 MIT OR Apache-2.0
 
 ==============================================================================
-License text #326
+License text #333
 Source file names: LICENSE-APACHE
 Crates: typenum 1.20.1
 ==============================================================================
@@ -20732,7 +21302,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #327
+License text #334
 Source file names: LICENSE-MIT
 Crates: typenum 1.20.1
 ==============================================================================
@@ -20759,7 +21329,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #328
+License text #335
 Source file names: LICENSE
 Crates: uds_windows 1.2.1
 ==============================================================================
@@ -20786,7 +21356,7 @@ MIT License
     SOFTWARE
 
 ==============================================================================
-License text #329
+License text #336
 Source file names: LICENSE-UNICODE
 Crates: unicode-ident 1.0.27
 ==============================================================================
@@ -20831,7 +21401,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 ==============================================================================
-License text #330
+License text #337
 Source file names: LICENSE-APACHE
 Crates: unicode-script 0.5.9
 ==============================================================================
@@ -21038,7 +21608,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #331
+License text #338
 Source file names: LICENSE-MIT
 Crates: unicode-script 0.5.9
 ==============================================================================
@@ -21071,7 +21641,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #332
+License text #339
 Source file names: LICENSE.txt
 Crates: untrusted 0.9.0
 ==============================================================================
@@ -21090,7 +21660,7 @@ Crates: untrusted 0.9.0
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ==============================================================================
-License text #333
+License text #340
 Source file names: LICENSE-MIT
 Crates: ureq 3.6.0
 ==============================================================================
@@ -21117,7 +21687,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #334
+License text #341
 Source file names: LICENSE-MIT.txt
 Crates: ureq-proto 0.7.2
 ==============================================================================
@@ -21130,7 +21700,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #335
+License text #342
 Source file names: LICENSE-MIT
 Crates: uuid 1.29.3
 ==============================================================================
@@ -21162,7 +21732,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #336
+License text #343
 Source file names: LICENSE
 Crates: v_frame 0.3.9
 ==============================================================================
@@ -21193,7 +21763,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License text #337
+License text #344
 Source file names: LICENSE-APACHE
 Crates: vcpkg 0.2.15
 ==============================================================================
@@ -21400,7 +21970,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #338
+License text #345
 Source file names: LICENSE-MIT
 Crates: vcpkg 0.2.15
 ==============================================================================
@@ -21431,7 +22001,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #339
+License text #346
 Source file names: LICENSE-MIT
 Crates: version_check 0.9.5
 ==============================================================================
@@ -21456,7 +22026,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #340
+License text #347
 Source file names: LICENSE
 Crates: vswhom 0.1.0, vswhom-sys 0.1.3
 ==============================================================================
@@ -21483,7 +22053,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #341
+License text #348
 Source file names: LICENSE
 Crates: want 0.3.2
 ==============================================================================
@@ -21508,7 +22078,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #342
+License text #349
 Source file names: LICENSE.txt
 Crates: wayland-sys 0.31.11
 ==============================================================================
@@ -21533,7 +22103,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #343
+License text #350
 Source file names: LICENSE
 Crates: webpki-roots 1.0.12
 ==============================================================================
@@ -21600,7 +22170,7 @@ of Data, including for example machine learning models and models'
 insights.
 
 ==============================================================================
-License text #344
+License text #351
 Source file names: LICENSE-APACHE
 Crates: web-time 1.1.0
 ==============================================================================
@@ -21807,7 +22377,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #345
+License text #352
 Source file names: LICENSE-MIT
 Crates: web-time 1.1.0
 ==============================================================================
@@ -21834,7 +22404,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #346
+License text #353
 Source file names: LICENSE-MIT
 Crates: weezl 0.1.12
 ==============================================================================
@@ -21861,7 +22431,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #347
+License text #354
 Source file names: LICENSE.txt
 Crates: which 8.0.7
 ==============================================================================
@@ -21886,7 +22456,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #348
+License text #355
 Source file names: LICENSE-MIT
 Crates: winapi 0.3.9
 ==============================================================================
@@ -21911,7 +22481,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #349
+License text #356
 Source file names: license-apache-2.0
 Crates: windows 0.57.0, windows 0.61.3, windows 0.62.2, windows_aarch64_gnullvm 0.52.6, windows_aarch64_msvc 0.52.6, windows_i686_gnu 0.52.6, windows_i686_gnullvm 0.52.6, windows_i686_msvc 0.52.6, windows_x86_64_gnu 0.52.6, windows_x86_64_gnullvm 0.52.6, windows_x86_64_msvc 0.52.6, windows-collections 0.2.0, windows-collections 0.3.2, windows-core 0.57.0, windows-core 0.61.2, windows-core 0.62.2, windows-future 0.2.1, windows-future 0.3.2, windows-implement 0.57.0, windows-implement 0.60.2, windows-interface 0.57.0, windows-interface 0.59.3, windows-link 0.1.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.2.0, windows-numerics 0.3.1, windows-registry 0.6.1, windows-result 0.1.2, windows-result 0.3.4, windows-result 0.4.1, windows-strings 0.4.2, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.1.0, windows-threading 0.2.1, windows-version 0.1.7
 ==============================================================================
@@ -22118,7 +22688,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #350
+License text #357
 Source file names: license-mit
 Crates: windows 0.57.0, windows 0.61.3, windows 0.62.2, windows_aarch64_gnullvm 0.52.6, windows_aarch64_msvc 0.52.6, windows_i686_gnu 0.52.6, windows_i686_gnullvm 0.52.6, windows_i686_msvc 0.52.6, windows_x86_64_gnu 0.52.6, windows_x86_64_gnullvm 0.52.6, windows_x86_64_msvc 0.52.6, windows-collections 0.2.0, windows-collections 0.3.2, windows-core 0.57.0, windows-core 0.61.2, windows-core 0.62.2, windows-future 0.2.1, windows-future 0.3.2, windows-implement 0.57.0, windows-implement 0.60.2, windows-interface 0.57.0, windows-interface 0.59.3, windows-link 0.1.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.2.0, windows-numerics 0.3.1, windows-registry 0.6.1, windows-result 0.1.2, windows-result 0.3.4, windows-result 0.4.1, windows-strings 0.4.2, windows-strings 0.5.1, windows-sys 0.101.0, windows-sys 0.52.0, windows-sys 0.61.2, windows-targets 0.52.6, windows-threading 0.1.0, windows-threading 0.2.1, windows-version 0.1.7
 ==============================================================================
@@ -22145,7 +22715,7 @@ MIT License
     SOFTWARE
 
 ==============================================================================
-License text #351
+License text #358
 Source file names: LICENCE
 Crates: windows-capture 1.5.0
 ==============================================================================
@@ -22172,7 +22742,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #352
+License text #359
 Source file names: LICENSE-MIT
 Crates: winnow 0.7.15, winnow 1.0.5
 ==============================================================================
@@ -22196,7 +22766,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #353
+License text #360
 Source file names: LICENSE
 Crates: winreg 0.56.0
 ==============================================================================
@@ -22221,7 +22791,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #354
+License text #361
 Source file names: LICENSE-MIT
 Crates: wio 0.2.2
 ==============================================================================
@@ -22246,7 +22816,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #355
+License text #362
 Source file names: LICENSE-MIT
 Crates: x11rb 0.13.2, x11rb-protocol 0.13.2
 ==============================================================================
@@ -22277,7 +22847,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #356
+License text #363
 Source file names: LICENSE
 Crates: xcb 1.7.1
 ==============================================================================
@@ -22309,7 +22879,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #357
+License text #364
 Source file names: LICENSE
 Crates: xcursor 0.3.12
 ==============================================================================
@@ -22336,7 +22906,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #358
+License text #365
 Source file names: LICENSE
 Crates: xkbcommon 0.8.0
 ==============================================================================
@@ -22367,7 +22937,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #359
+License text #366
 Source file names: LICENSE-APACHE
 Crates: xkeysym 0.2.1
 ==============================================================================
@@ -22574,7 +23144,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #360
+License text #367
 Source file names: LICENSE-MIT
 Crates: xkeysym 0.2.1
 ==============================================================================
@@ -22599,7 +23169,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #361
+License text #368
 Source file names: LICENSE-ZLIB
 Crates: xkeysym 0.2.1
 ==============================================================================
@@ -22616,7 +23186,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-License text #362
+License text #369
 Source file names: LICENSE
 Crates: xml-rs 0.8.29
 ==============================================================================
@@ -22643,7 +23213,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #363
+License text #370
 Source file names: LICENSE
 Crates: xmlwriter 0.1.0
 ==============================================================================
@@ -22670,7 +23240,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #364
+License text #371
 Source file names: LICENSE
 Crates: y4m 0.8.0
 ==============================================================================
@@ -22698,7 +23268,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #365
+License text #372
 Source file names: LICENSE-MIT
 Crates: yazi 0.2.2
 ==============================================================================
@@ -22723,7 +23293,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-License text #366
+License text #373
 Source file names: LICENSE-APACHE
 Crates: yazi 0.2.2, zeno 0.3.3
 ==============================================================================
@@ -22930,7 +23500,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-License text #367
+License text #374
 Source file names: LICENSE
 Crates: yeslogic-fontconfig-sys 6.0.2
 ==============================================================================
@@ -22960,7 +23530,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #368
+License text #375
 Source file names: LICENSE
 Crates: zbus 5.19.0, zbus 6.7.0, zbus_macros 5.19.0, zbus_macros 6.7.0, zbus_names 4.3.5, zbus_utils 6.2.0, zbus_xml 5.2.1, zvariant 5.15.1, zvariant_derive 5.15.1
 ==============================================================================
@@ -22991,7 +23561,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #369
+License text #376
 Source file names: LICENSE
 Crates: zcheapstr 1.4.0
 ==============================================================================
@@ -23022,7 +23592,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #370
+License text #377
 Source file names: LICENSE
 Crates: zed-scap 0.3.0
 ==============================================================================
@@ -23050,7 +23620,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #371
+License text #378
 Source file names: LICENSE
 Crates: zed-xim 0.3.0
 ==============================================================================
@@ -23077,7 +23647,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #372
+License text #379
 Source file names: LICENSE-MIT
 Crates: zeno 0.3.3
 ==============================================================================
@@ -23108,7 +23678,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #373
+License text #380
 Source file names: LICENSE-APACHE
 Crates: zerocopy 0.8.66, zerocopy-derive 0.8.66
 ==============================================================================
@@ -23315,7 +23885,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-License text #374
+License text #381
 Source file names: LICENSE-BSD
 Crates: zerocopy 0.8.66, zerocopy-derive 0.8.66
 ==============================================================================
@@ -23345,7 +23915,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-License text #375
+License text #382
 Source file names: LICENSE-MIT
 Crates: zerocopy 0.8.66, zerocopy-derive 0.8.66
 ==============================================================================
@@ -23376,7 +23946,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #376
+License text #383
 Source file names: LICENSE-MIT
 Crates: zeroize 1.9.2
 ==============================================================================
@@ -23407,7 +23977,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #377
+License text #384
 Source file names: LICENSE
 Crates: zgvariant 2.0.0, zgvariant_derive 2.0.0
 ==============================================================================
@@ -23438,7 +24008,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #378
+License text #385
 Source file names: LICENSE
 Crates: zlib-rs 0.6.10
 ==============================================================================
@@ -23463,7 +24033,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-License text #379
+License text #386
 Source file names: LICENSE
 Crates: zocket 0.2.1
 ==============================================================================
@@ -23494,7 +24064,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-License text #380
+License text #387
 Source file names: LICENSE
 Crates: zruntime 0.2.5
 ==============================================================================
@@ -23531,7 +24101,7 @@ benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
 Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 
 ==============================================================================
-License text #381
+License text #388
 Source file names: LICENSE-MIT
 Crates: zune-core 0.5.5, zune-inflate 0.2.55, zune-jpeg 0.5.17
 ==============================================================================
@@ -23558,7 +24128,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-License text #382
+License text #389
 Source file names: LICENSE-ZLIB
 Crates: zune-core 0.5.5, zune-inflate 0.2.55, zune-jpeg 0.5.17
 ==============================================================================

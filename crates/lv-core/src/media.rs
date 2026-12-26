@@ -1,6 +1,8 @@
 use chrono::{Datelike, Local, NaiveDateTime, TimeZone};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
@@ -161,11 +163,11 @@ pub fn scan_folder(root: &Path) -> Vec<ScannedFile> {
 /// or metadata entry could not be read, callers must not delete unseen rows
 /// because the scan is partial.
 pub fn scan_folder_checked(root: &Path) -> (Vec<ScannedFile>, bool) {
-    let mut results = Vec::new();
     if !root.exists() {
-        return (results, false);
+        return (Vec::new(), false);
     }
     let mut complete = true;
+    let mut candidates: Vec<PathBuf> = Vec::new();
 
     for entry in WalkDir::new(root).follow_links(false) {
         let entry = match entry {
@@ -179,36 +181,48 @@ pub fn scan_folder_checked(root: &Path) -> (Vec<ScannedFile>, bool) {
             continue;
         }
         let path = entry.path();
-        let Some(kind) = media_kind_for_path(path) else {
-            continue;
-        };
-        let Ok(meta) = entry.metadata() else {
-            complete = false;
-            continue;
-        };
-        let (mtime, mtime_ns) = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| {
-                (
-                    d.as_secs().min(i64::MAX as u64) as i64,
-                    d.as_nanos().min(i64::MAX as u128) as i64,
-                )
-            })
-            .unwrap_or((0, 0));
-
-        results.push(ScannedFile {
-            path: path.to_path_buf(),
-            folder_root: root.to_path_buf(),
-            kind,
-            size: meta.len(),
-            mtime,
-            mtime_ns,
-        });
+        if media_kind_for_path(path).is_some() {
+            candidates.push(path.to_path_buf());
+        }
     }
 
-    (results, complete)
+    // Stat files in parallel: on large libraries metadata syscalls dominate
+    // the scan and this keeps the UI responsive.
+    let complete_flag = AtomicBool::new(complete);
+    let results: Vec<ScannedFile> = candidates
+        .into_par_iter()
+        .filter_map(|path| {
+            let kind = media_kind_for_path(&path)?;
+            let meta = match std::fs::metadata(&path) {
+                Ok(meta) => meta,
+                Err(_) => {
+                    complete_flag.store(false, Ordering::Relaxed);
+                    return None;
+                }
+            };
+            let (mtime, mtime_ns) = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| {
+                    (
+                        d.as_secs().min(i64::MAX as u64) as i64,
+                        d.as_nanos().min(i64::MAX as u128) as i64,
+                    )
+                })
+                .unwrap_or((0, 0));
+            Some(ScannedFile {
+                path,
+                folder_root: root.to_path_buf(),
+                kind,
+                size: meta.len(),
+                mtime,
+                mtime_ns,
+            })
+        })
+        .collect();
+
+    (results, complete_flag.load(Ordering::Relaxed))
 }
 
 pub fn parse_exif_datetime(raw: &str) -> Option<i64> {

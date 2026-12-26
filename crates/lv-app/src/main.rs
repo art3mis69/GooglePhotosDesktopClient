@@ -1,5 +1,6 @@
 mod app;
 mod cli;
+mod image_color;
 mod theme;
 mod video_client;
 
