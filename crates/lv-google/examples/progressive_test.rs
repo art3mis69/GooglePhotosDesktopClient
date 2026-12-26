@@ -1,4 +1,4 @@
-﻿//! End-to-end check of progressive original playback: download a >1080p
+//! End-to-end check of progressive original playback: download a >1080p
 //! original into a GrowingFileServer, start `lv-video` on the localhost URL
 //! while the download is paused partway, verify frames arrive and a seek
 //! inside the buffered range works.
@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let arg = args.next().expect("usage: progressive_test <auth-file> [start_ms] [needle]");
+    let arg = args
+        .next()
+        .expect("usage: progressive_test <auth-file> [start_ms] [needle]");
     let start_ms: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     let needle = args.next().unwrap_or_default().to_lowercase();
     let auth = std::fs::read_to_string(&arg)?.trim().to_string();
@@ -31,7 +33,10 @@ fn main() -> Result<()> {
         .cloned()
         .collect();
     candidates.sort_by_key(|i| i.size_bytes);
-    let item = candidates.first().cloned().expect("no matching video found");
+    let item = candidates
+        .first()
+        .cloned()
+        .expect("no matching video found");
     println!(
         "picked: {} {}x{} size={}MB dur={:?}ms",
         item.display_name(),
@@ -83,7 +88,10 @@ fn main() -> Result<()> {
                 println!("[writer] resumed at {}MB", downloaded / 1_000_000);
             }
             if downloaded >= 220_000_000 {
-                println!("[writer] stopping early at {}MB (test cap)", downloaded / 1_000_000);
+                println!(
+                    "[writer] stopping early at {}MB (test cap)",
+                    downloaded / 1_000_000
+                );
                 break;
             }
         }
@@ -128,12 +136,16 @@ fn main() -> Result<()> {
         let elapsed = started.elapsed().as_secs_f32();
         if line.contains("\"frame\"") {
             frames += 1;
-            if let Some(pos) = line.split("\"position_ms\":").nth(1) {
-                if let Ok(p) = pos.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("").parse::<u64>() {
-                    last_pos = p;
-                }
+            if let Some(pos) = line.split("\"position_ms\":").nth(1)
+                && let Ok(p) = pos
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()
+                    .unwrap_or("")
+                    .parse::<u64>()
+            {
+                last_pos = p;
             }
-            if frames <= 3 || frames % 25 == 0 {
+            if frames <= 3 || frames.is_multiple_of(25) {
                 println!("[player {elapsed:.1}s] frame #{frames} pos={last_pos}ms");
             }
         } else {

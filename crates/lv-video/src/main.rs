@@ -18,6 +18,8 @@ fn main() {
     let mut max_w: u32 = 1600;
     let mut max_h: u32 = 900;
     let mut start_ms: u64 = 0;
+    let mut gpu = true;
+    let mut ffmpeg: Option<String> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -36,6 +38,15 @@ fn main() {
                     start_ms = v;
                 }
             }
+            "--gpu" => {
+                gpu = args
+                    .next()
+                    .map(|s| !s.eq_ignore_ascii_case("off") && s != "0")
+                    .unwrap_or(true);
+            }
+            "--ffmpeg" => {
+                ffmpeg = args.next();
+            }
             _ if path.is_none() => {
                 path = Some(arg);
             }
@@ -52,7 +63,7 @@ fn main() {
 
     #[cfg(windows)]
     {
-        if let Err(err) = win_mf::run_player(&path, max_w, max_h, start_ms, emit) {
+        if let Err(err) = win_mf::run_player(&path, max_w, max_h, start_ms, gpu, ffmpeg, emit) {
             emit(&VideoEvent::Error {
                 message: format!("{err:#}"),
             });
@@ -62,7 +73,7 @@ fn main() {
 
     #[cfg(not(windows))]
     {
-        let _ = (path, max_w, max_h, start_ms);
+        let _ = (path, max_w, max_h, start_ms, gpu, ffmpeg);
         emit(&VideoEvent::Error {
             message: "lv-video Media Foundation backend is only supported on Windows".to_string(),
         });

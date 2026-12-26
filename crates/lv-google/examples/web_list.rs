@@ -19,7 +19,11 @@ fn main() -> anyhow::Result<()> {
     println!("Session initialised. Fetching first page...");
 
     let (items, next) = client.list_page(None)?;
-    println!("Got {} items on first page. Next page token: {:?}", items.len(), next);
+    println!(
+        "Got {} items on first page. Next page token: {:?}",
+        items.len(),
+        next
+    );
     println!();
     for item in items.iter().take(10) {
         println!(

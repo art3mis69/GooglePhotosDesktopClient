@@ -20,10 +20,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-#[cfg(windows)]
-use std::os::windows::fs::FileExt;
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
 
 /// Snapshot of a growing download's progress.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -56,6 +56,7 @@ struct Inner {
     state: Mutex<State>,
     cv: Condvar,
     stop: AtomicBool,
+    connections: AtomicUsize,
 }
 
 /// Cheap cloneable writer-side handle used by the download loop.
@@ -76,10 +77,10 @@ impl DownloadHandle {
     }
 
     pub fn set_downloaded(&self, downloaded: u64) {
-        if let Ok(mut st) = self.inner.state.lock() {
-            if downloaded > st.downloaded {
-                st.downloaded = downloaded;
-            }
+        if let Ok(mut st) = self.inner.state.lock()
+            && downloaded > st.downloaded
+        {
+            st.downloaded = downloaded;
         }
         self.inner.cv.notify_all();
     }
@@ -89,8 +90,6 @@ impl DownloadHandle {
             st.done = true;
             if st.total == 0 {
                 st.total = st.downloaded;
-            } else if st.downloaded < st.total {
-                st.downloaded = st.total;
             }
         }
         self.inner.cv.notify_all();
@@ -146,6 +145,7 @@ impl GrowingFileServer {
         listener
             .set_nonblocking(true)
             .context("growing-file set_nonblocking failed")?;
+        let token = crate::random_token(16)?;
         // O_EXCL + owner-only permissions (Unix) prevents symlink/pre-creation
         // attacks and other local users reading the private temp file.
         let mut opts = OpenOptions::new();
@@ -169,6 +169,7 @@ impl GrowingFileServer {
             }),
             cv: Condvar::new(),
             stop: AtomicBool::new(false),
+            connections: AtomicUsize::new(0),
         });
 
         let ext = path
@@ -177,43 +178,40 @@ impl GrowingFileServer {
             .map(|s| s.to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "mp4".to_string());
-        let token = crate::random_token(16)?;
         let url_path = format!("/s/{token}.{ext}");
         let expected_path: Arc<str> = Arc::from(url_path.as_str());
         let accept_inner = inner.clone();
         let accept_path = path.clone();
         let accept = thread::spawn(move || {
             const MAX_CONNECTIONS: usize = 64;
-            let active = Arc::new(AtomicUsize::new(0));
             while !accept_inner.stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                        if accept_inner.connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
                             drop(stream);
                             continue;
                         }
-                        active.fetch_add(1, Ordering::SeqCst);
+                        accept_inner.connections.fetch_add(1, Ordering::SeqCst);
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_nodelay(true);
                         let inner = accept_inner.clone();
+                        let guard_inner = accept_inner.clone();
                         let file_path = accept_path.clone();
                         let ep = Arc::clone(&expected_path);
-                        let active_for_thread = Arc::clone(&active);
-                        let active_on_fail = Arc::clone(&active);
-                        let spawned = thread::Builder::new()
-                            .name("lv-growing-conn".into())
-                            .spawn(move || {
-                                struct Guard(Arc<AtomicUsize>);
+                        let spawned = thread::Builder::new().name("lv-growing-conn".into()).spawn(
+                            move || {
+                                struct Guard(Arc<Inner>);
                                 impl Drop for Guard {
                                     fn drop(&mut self) {
-                                        self.0.fetch_sub(1, Ordering::SeqCst);
+                                        self.0.connections.fetch_sub(1, Ordering::SeqCst);
                                     }
                                 }
-                                let _guard = Guard(active_for_thread);
+                                let _guard = Guard(guard_inner);
                                 let _ = serve_connection(stream, &file_path, &inner, &ep, port);
-                            });
+                            },
+                        );
                         if spawned.is_err() {
-                            active_on_fail.fetch_sub(1, Ordering::SeqCst);
+                            accept_inner.connections.fetch_sub(1, Ordering::SeqCst);
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -251,6 +249,17 @@ impl GrowingFileServer {
     }
 }
 
+fn remove_file_with_retry(path: &Path) {
+    for attempt in 0..5 {
+        match std::fs::remove_file(path) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) if attempt < 4 => thread::sleep(Duration::from_millis(40)),
+            Err(_) => break,
+        }
+    }
+}
+
 impl Drop for GrowingFileServer {
     fn drop(&mut self) {
         self.inner.stop.store(true, Ordering::SeqCst);
@@ -258,15 +267,28 @@ impl Drop for GrowingFileServer {
         if let Some(handle) = self.accept.take() {
             let _ = handle.join();
         }
-        // Retry briefly in case a player connection is still closing its file
-        // handle; otherwise the next app launch cleans this stale temp file.
-        for attempt in 0..5 {
-            match std::fs::remove_file(&self.path) {
-                Ok(()) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-                Err(_) if attempt < 4 => thread::sleep(std::time::Duration::from_millis(40)),
-                Err(_) => break,
-            }
+        if self.inner.connections.load(Ordering::SeqCst) == 0 {
+            remove_file_with_retry(&self.path);
+            return;
+        }
+        // A player connection may still be draining a socket write (up to the
+        // 30s write timeout). Delete the private temp file after it exits; the
+        // startup cleanup remains a fallback if the process ends first.
+        let inner = Arc::clone(&self.inner);
+        let path = self.path.clone();
+        let spawned = thread::Builder::new()
+            .name("lv-growing-cleanup".into())
+            .spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(35);
+                while inner.connections.load(Ordering::SeqCst) != 0
+                    && std::time::Instant::now() < deadline
+                {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                remove_file_with_retry(&path);
+            });
+        if spawned.is_err() {
+            remove_file_with_retry(&self.path);
         }
     }
 }
@@ -288,6 +310,9 @@ fn wait_for_total(inner: &Inner) -> u64 {
 }
 
 fn parse_range(header: &str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
     let spec = header.trim().strip_prefix("bytes=")?;
     let first = spec.split(',').next()?.trim();
     let (a, b) = first.split_once('-')?;
@@ -340,11 +365,15 @@ fn serve_connection(
     let method = first_parts.next().unwrap_or("");
     let target = first_parts.next().unwrap_or("");
     if method != "GET" && method != "HEAD" {
-        stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+        stream.write_all(
+            b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        )?;
         return Ok(());
     }
     if target != expected_path {
-        stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+        stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        )?;
         return Ok(());
     }
     let mut range_header: Option<String> = None;
@@ -360,7 +389,9 @@ fn serve_connection(
         }
     }
     if !host_ok {
-        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+        stream.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        )?;
         return Ok(());
     }
 
@@ -387,7 +418,11 @@ fn serve_connection(
         None => (0, total.saturating_sub(1), false),
     };
 
-    let content_len = if total == 0 { 0 } else { end.saturating_sub(start) + 1 };
+    let content_len = if total == 0 {
+        0
+    } else {
+        end.saturating_sub(start) + 1
+    };
     let content_type = match path
         .extension()
         .and_then(|e| e.to_str())
@@ -427,7 +462,11 @@ fn serve_connection(
                 break;
             };
             loop {
-                if st.downloaded > pos || st.done || st.error.is_some() || inner.stop.load(Ordering::SeqCst) {
+                if st.downloaded > pos
+                    || st.done
+                    || st.error.is_some()
+                    || inner.stop.load(Ordering::SeqCst)
+                {
                     break st.downloaded;
                 }
                 st = match inner.cv.wait_timeout(st, Duration::from_millis(100)) {
@@ -448,6 +487,14 @@ fn serve_connection(
             .min(buf.len());
         let n = read_at(&file, &mut buf[..want], pos)?;
         if n == 0 {
+            let done = inner
+                .state
+                .lock()
+                .map(|st| st.done || st.error.is_some())
+                .unwrap_or(true);
+            if done {
+                break;
+            }
             // The writer has updated the shared counter but not flushed the
             // file length yet; wait briefly and retry.
             thread::sleep(Duration::from_millis(5));
@@ -519,7 +566,10 @@ mod tests {
 
         let url = server.url();
         assert!(url.starts_with("http://127.0.0.1:"));
-        assert!(url.contains("/s/"), "stream URL should contain a random token path: {url}");
+        assert!(
+            url.contains("/s/"),
+            "stream URL should contain a random token path: {url}"
+        );
         let client = reqwest::blocking::Client::builder().build().unwrap();
 
         // Suffix/partial range inside the downloaded prefix.
@@ -530,7 +580,11 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status().as_u16(), 206);
         assert_eq!(
-            resp.headers().get("content-range").unwrap().to_str().unwrap(),
+            resp.headers()
+                .get("content-range")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "bytes 1-3/11"
         );
         assert_eq!(resp.bytes().unwrap().as_ref(), b"ell");

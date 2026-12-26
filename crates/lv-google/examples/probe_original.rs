@@ -4,12 +4,14 @@
 //! Usage: cargo run -p lv-google --release --example probe_original -- <auth-file>
 
 use anyhow::Result;
-use lv_google::mobile_client::MobileClient;
 use lv_google::GphotosClient;
+use lv_google::mobile_client::MobileClient;
 use std::io::Read;
 
 fn main() -> Result<()> {
-    let arg = std::env::args().nth(1).expect("usage: probe_original <auth-file>");
+    let arg = std::env::args()
+        .nth(1)
+        .expect("usage: probe_original <auth-file>");
     let auth = std::fs::read_to_string(&arg)?.trim().to_string();
     let mut client = MobileClient::new(&auth)?;
     let (items, _) = client.list_page(None)?;
@@ -35,7 +37,11 @@ fn main() -> Result<()> {
         &item.media_key[..item.media_key.len().min(12)]
     );
     let src = client.get_stream_source(&item)?;
-    println!("host={} headers={}", src.url.split('/').nth(2).unwrap_or("?"), src.headers.len());
+    println!(
+        "host={} headers={}",
+        src.url.split('/').nth(2).unwrap_or("?"),
+        src.headers.len()
+    );
 
     let http = reqwest::blocking::Client::builder().gzip(false).build()?;
 
@@ -59,7 +65,11 @@ fn main() -> Result<()> {
         let mut body = resp.take(65536);
         let mut v = Vec::new();
         let _ = body.read_to_end(&mut v);
-        println!("  read {} bytes (first 16: {:02x?})", v.len(), &v[..v.len().min(16)]);
+        println!(
+            "  read {} bytes (first 16: {:02x?})",
+            v.len(),
+            &v[..v.len().min(16)]
+        );
     }
 
     // 2) Sequential GET, read first 6 MB and inspect top-level MP4 boxes.
@@ -86,7 +96,8 @@ fn main() -> Result<()> {
         let mut pos = 0usize;
         let mut boxes = 0;
         while pos + 8 <= buf.len() && boxes < 12 {
-            let size = u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as u64;
+            let size =
+                u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as u64;
             let typ = String::from_utf8_lossy(&buf[pos + 4..pos + 8]).to_string();
             let (hdr, size) = if size == 1 && pos + 16 <= buf.len() {
                 let big = u64::from_be_bytes(buf[pos + 8..pos + 16].try_into().unwrap());

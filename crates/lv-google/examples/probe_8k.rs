@@ -10,7 +10,10 @@ use std::io::Read;
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let cred = args.next().expect("usage: probe_8k <auth-file> [needle]");
-    let needle = args.next().unwrap_or_else(|| "WjoplqS1u18".to_string()).to_lowercase();
+    let needle = args
+        .next()
+        .unwrap_or_else(|| "WjoplqS1u18".to_string())
+        .to_lowercase();
     let auth = std::fs::read_to_string(&cred)?.trim().to_string();
     let mut client = lv_google::mobile_client::MobileClient::new(&auth)?;
     let items = client.list_all()?;
@@ -47,7 +50,12 @@ fn main() -> Result<()> {
             println!("DASH manifest: OK {} bytes", m.len());
             let v = lv_google::stream_proxy::dash_video_variants(&m).unwrap_or_default();
             for q in &v {
-                println!("  variant {}x{} {}kbps", q.width, q.height, q.bandwidth / 1000);
+                println!(
+                    "  variant {}x{} {}kbps",
+                    q.width,
+                    q.height,
+                    q.bandwidth / 1000
+                );
             }
             // Audio tracks / presentation duration.
             println!("  has mimeType video/webm: {}", m.contains("webm"));
@@ -57,13 +65,20 @@ fn main() -> Result<()> {
     }
 
     match client.get_thumbnail(&item.media_key, 384, 384) {
-        Ok(b) => println!("thumbnail: OK {} bytes magic={:02x?}", b.len(), &b[..b.len().min(8)]),
+        Ok(b) => println!(
+            "thumbnail: OK {} bytes magic={:02x?}",
+            b.len(),
+            &b[..b.len().min(8)]
+        ),
         Err(e) => println!("thumbnail: ERROR {e:#}"),
     }
 
     match client.get_stream_source(item) {
         Ok(src) => {
-            println!("stream source host={}", src.url.split('/').nth(2).unwrap_or("?"));
+            println!(
+                "stream source host={}",
+                src.url.split('/').nth(2).unwrap_or("?")
+            );
             let http = reqwest::blocking::Client::builder().gzip(false).build()?;
             let mut req = http.get(&src.url).header("Accept-Encoding", "identity");
             for (k, v) in &src.headers {
