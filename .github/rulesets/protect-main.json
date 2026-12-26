@@ -31,14 +31,6 @@
             "integration_id": 15368
           },
           {
-            "context": "Test workspace (ubuntu-latest)",
-            "integration_id": 15368
-          },
-          {
-            "context": "Test workspace (macos-latest)",
-            "integration_id": 15368
-          },
-          {
             "context": "Build Windows x64 portable + installer",
             "integration_id": 15368
           }
