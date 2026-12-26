@@ -33,16 +33,19 @@ A lightweight, Windows-first desktop client for browsing local media folders and
 
 ### Viewer
 - Native image viewer with zoom and pan.
-- Video playback (Windows built-in Media Foundation backend):
-  - Correct colour conversion (BT.601 / BT.709 / BT.2020, limited and full range) from stream metadata.
+- Classic persistent desktop video player layout: title strip, full video stage, seek bar and control panel with Prev/Play-Pause/Next, ±10s, time, quality, subtitles, mute + volume slider, fullscreen, and an explicit VLC button.
+- Video playback:
+  - Windows built-in Media Foundation backend with GPU video processing, hardware decoding when available, correct colour conversion (BT.601 / BT.709 / BT.2020, limited and full range), and HDR tone mapping.
+  - Optional FFmpeg GPU backend (CUDA/NVDEC decode + Lanczos GPU scaling) when FFmpeg is installed or downloaded from Settings; never bundled.
   - WASAPI audio output with audio-clock-driven A/V sync.
-  - Seek bar with click and drag seeking, keyboard shortcuts, volume/mute, fullscreen.
+  - Seek bar with click and drag seeking, keyboard shortcuts, volume/mute, and fullscreen.
   - External subtitles (SRT / VTT) and sidecar subtitle auto-loading.
+  - Pauses on the final frame at end of playback; no automatic looping.
 - Google Photos video streaming:
-  - On-demand DASH streaming through a local loopback proxy, with automatic or manual resolution selection.
-  - **Original** quality option: downloads the full-resolution original in the background while the DASH stream keeps playing, then switches to the original (including progressive playback for faststart MP4 files and VLC hand-off for unsupported containers).
+  - On-demand DASH streaming through a local loopback proxy, with deterministic automatic or manual resolution selection.
+  - **Original** quality option: streams the full-resolution original progressively from the growing download (including WebM/MKV originals via FFmpeg), instead of waiting for the whole file to download or showing a 1080p preview.
   - Seamless quality switching without losing playback position.
-- VLC hand-off for containers Media Foundation cannot decode.
+- VLC is only opened from the explicit VLC control/last-resort action, never automatically.
 
 ### Tags, categories, and automatic metadata
 - Custom tags (multi-tag) and categories (presets or custom text) for local and Google Photos items, stored in the local SQLite database.
@@ -59,6 +62,7 @@ A lightweight, Windows-first desktop client for browsing local media folders and
 
 ## Credits and acknowledgements
 - **[gotohp](https://github.com/xob0t/gotohp)** by xob0t — thank you! gotohp's Google Photos API, authentication, and video streaming references helped make reliable Google Photos video rendering and streaming possible in this project.
+- **[FFmpeg](https://ffmpeg.org/)** — optional external GPU video backend (not affiliated with this project and not bundled with the app). See [FFmpeg dependency](#ffmpeg-dependency) below for detection/download and licensing details.
 - Also thanks to the open-source libraries that power this client: Rust, GPUI, rusqlite, image, reqwest, ureq, chrono, and the Windows crate.
 
 ## Ways to run
@@ -197,6 +201,15 @@ Unsigned Windows installers trigger SmartScreen warnings, and macOS requires Dev
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request. Bug report/feature request forms and a pull request template are included under `.github/`.
 - Only the repository owner (configured in `.github/CODEOWNERS`) merges or closes pull requests; branch protection setup is documented in `CONTRIBUTING.md` and automated by `scripts/setup-github-protection.ps1`.
 - Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## FFmpeg dependency
+FFmpeg is an **optional runtime dependency** for GPU-accelerated decoding and scaling on Windows. It is **not bundled** with Google Photos Desktop Client or its release packages.
+
+- **Existing installation:** if FFmpeg is already available (`FFMPEG_PATH`, a standard install location, or `PATH`), the app uses it automatically.
+- **Download from Settings:** if no FFmpeg is found, open **Settings → Playback → FFmpeg GPU backend** and click **Download FFmpeg**. The app downloads the LGPL Windows build from [FFmpeg-Builds/FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds), verifies the SHA-256 digest published by GitHub, extracts only `ffmpeg.exe` into the app data folder, and verifies that it starts. A downloaded copy can be removed from the same panel.
+- **Without FFmpeg:** the Windows built-in Media Foundation GPU path remains available as the default/fallback.
+
+FFmpeg is a separate open-source project by the FFmpeg project ([ffmpeg.org](https://ffmpeg.org/), source at [github.com/FFmpeg/FFmpeg](https://github.com/FFmpeg/FFmpeg)). The downloaded FFmpeg-Builds LGPL build is distributed under the LGPL/GPL terms of its upstream components; see the FFmpeg project and the downloaded build's license documentation. This project is not affiliated with or endorsed by the FFmpeg project.
 
 ## License
 Google Photos Desktop Client is released under the **MIT + NO CLAUDE License (MITNC-1.0)** — MIT-style permissive terms for everyone except Anthropic, PBC, its affiliates, and Claude-related crawlers/training/evaluation pipelines. See [LICENSE](LICENSE) for the full text (license text from [the-shop/mitnc](https://github.com/the-shop/mitnc)).
