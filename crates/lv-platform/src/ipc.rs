@@ -31,6 +31,11 @@ pub enum VideoEvent {
         playing: bool,
         position_ms: u64,
     },
+    /// Acknowledgement that a seek to `position_ms` was applied. Frames and
+    /// state updates emitted before this event belong to the old position.
+    Seeked {
+        position_ms: u64,
+    },
     Ended,
     Error {
         message: String,
