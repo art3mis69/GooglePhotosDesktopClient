@@ -857,6 +857,10 @@ struct FfmpegVideo {
     max_w: u32,
     max_h: u32,
     fallback_color: YuvColor,
+    /// Use CUDA/NVDEC decode + `scale_cuda`. When false the same FFmpeg
+    /// pipeline runs on the CPU, so MKV/WebM originals still play on machines
+    /// without an NVIDIA GPU (or when CUDA is unavailable).
+    use_cuda: bool,
     child: Option<Child>,
     rx: Option<mpsc::Receiver<FfmpegMsg>>,
 }
@@ -868,6 +872,7 @@ impl FfmpegVideo {
         max_w: u32,
         max_h: u32,
         fallback_color: YuvColor,
+        use_cuda: bool,
     ) -> Self {
         Self {
             ffmpeg_path: ffmpeg_path.to_path_buf(),
@@ -875,6 +880,7 @@ impl FfmpegVideo {
             max_w,
             max_h,
             fallback_color,
+            use_cuda,
             child: None,
             rx: None,
         }
@@ -896,19 +902,28 @@ impl FfmpegVideo {
             .arg("-loglevel")
             .arg("info")
             .arg("-nostdin")
-            .arg("-copyts")
-            .arg("-hwaccel")
-            .arg("cuda")
-            .arg("-hwaccel_output_format")
-            .arg("cuda");
+            .arg("-copyts");
+        if self.use_cuda {
+            cmd.arg("-hwaccel")
+                .arg("cuda")
+                .arg("-hwaccel_output_format")
+                .arg("cuda");
+        }
         if start_ms > 0 {
             cmd.arg("-ss")
                 .arg(format!("{:.3}", start_ms as f64 / 1000.0));
         }
-        let vf = format!(
-            "scale_cuda=w=min(iw\\,{}):h=min(ih\\,{}):force_original_aspect_ratio=decrease:force_divisible_by=2:interp_algo=lanczos:format=nv12,hwdownload,format=nv12,showinfo",
-            self.max_w, self.max_h
-        );
+        let vf = if self.use_cuda {
+            format!(
+                "scale_cuda=w=min(iw\\,{}):h=min(ih\\,{}):force_original_aspect_ratio=decrease:force_divisible_by=2:interp_algo=lanczos:format=nv12,hwdownload,format=nv12,showinfo",
+                self.max_w, self.max_h
+            )
+        } else {
+            format!(
+                "scale=w=min(iw\\,{}):h=min(ih\\,{}):force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,format=nv12,showinfo",
+                self.max_w, self.max_h
+            )
+        };
         cmd.arg("-i")
             .arg(&self.input)
             .arg("-map")
@@ -1172,6 +1187,7 @@ fn run_ffmpeg_player(
     max_h: u32,
     start_ms: u64,
     emit: fn(&VideoEvent),
+    use_cuda: bool,
 ) -> Result<bool> {
     let probe = if path.starts_with("http://") || path.starts_with("https://") {
         // HTTP streams (stream proxy / growing-file server) may be incomplete
@@ -1186,7 +1202,14 @@ fn run_ffmpeg_player(
     }
     let fallback_color = probe.as_ref().map(|p| p.yuv_color).unwrap_or_default();
     let probe_duration = probe.as_ref().map(|p| p.duration_ms).unwrap_or(0);
-    let mut video = FfmpegVideo::new(Path::new(ffmpeg_path), path, max_w, max_h, fallback_color);
+    let mut video = FfmpegVideo::new(
+        Path::new(ffmpeg_path),
+        path,
+        max_w,
+        max_h,
+        fallback_color,
+        use_cuda,
+    );
     let mut audio = FfmpegAudio::new(Path::new(ffmpeg_path), path);
     video.start(start_ms)?;
     let _ = audio.start(start_ms);
@@ -1321,6 +1344,57 @@ fn run_ffmpeg_player(
                     }
                     let now = Instant::now();
                     play_clock = now - Duration::from_millis(position_ms);
+                    emit(&VideoEvent::Seeked { position_ms });
+                    // While paused the main loop does not pull frames, so show
+                    // a preview frame at the new position right away.
+                    if !playing {
+                        match video.recv_timeout(Duration::from_secs(5)) {
+                            Ok(Some((info, data))) => {
+                                if info.width != out_w || info.height != out_h {
+                                    pending = Some((info, data));
+                                } else if let Err(e) = convert_nv12_flat_to_bgra(
+                                    &data,
+                                    out_w,
+                                    out_h,
+                                    info.color,
+                                    &mut frame_buf,
+                                ) {
+                                    emit(&VideoEvent::Error {
+                                        message: format!("frame conversion failed: {e}"),
+                                    });
+                                    return Ok(true);
+                                } else {
+                                    seq += 1;
+                                    let pos = info.pts_ms;
+                                    last_pos_ms = pos;
+                                    play_clock = Instant::now() - Duration::from_millis(pos);
+                                    shm.write_frame(out_w, out_h, seq, &frame_buf)?;
+                                    emit(&VideoEvent::Frame {
+                                        width: out_w,
+                                        height: out_h,
+                                        position_ms: pos,
+                                        seq,
+                                    });
+                                }
+                            }
+                            Ok(None) => {
+                                emit(&VideoEvent::Ended);
+                                return Ok(true);
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                emit(&VideoEvent::Error {
+                                    message: "seeking video timed out".into(),
+                                });
+                                return Ok(true);
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                emit(&VideoEvent::Error {
+                                    message: "video decoder stopped while seeking".into(),
+                                });
+                                return Ok(true);
+                            }
+                        }
+                    }
                 }
                 VideoCommand::Volume { level } => {
                     if let Some(ref w) = wasapi {
@@ -1472,12 +1546,23 @@ pub fn run_player(
     let _mf = MfGuard::init()?;
 
     if gpu && let Some(ffmpeg_path) = ffmpeg.as_deref() {
-        match run_ffmpeg_player(path, ffmpeg_path, max_w, max_h, start_ms, emit) {
+        match run_ffmpeg_player(path, ffmpeg_path, max_w, max_h, start_ms, emit, true) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
-            Err(err) => {
+            Err(cuda_err) => {
                 if std::env::var_os("LV_MF_DEBUG").is_some() {
-                    eprintln!("[ffmpeg] falling back to Media Foundation: {err:#}");
+                    eprintln!("[ffmpeg] CUDA path failed, trying software FFmpeg: {cuda_err:#}");
+                }
+                match run_ffmpeg_player(path, ffmpeg_path, max_w, max_h, start_ms, emit, false) {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {}
+                    Err(sw_err) => {
+                        if std::env::var_os("LV_MF_DEBUG").is_some() {
+                            eprintln!(
+                                "[ffmpeg] software path failed, falling back to Media Foundation: {sw_err:#}"
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -1883,6 +1968,7 @@ fn run_media_foundation(
                     let now = Instant::now();
                     play_clock = now - Duration::from_millis(last_pos_ms);
                     next_tick = now;
+                    emit(&VideoEvent::Seeked { position_ms });
                     // Decode one preview frame immediately after seek.
                     if let Some((pos, eof)) = decode_next_frame(
                         &reader,

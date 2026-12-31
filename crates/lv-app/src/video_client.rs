@@ -25,6 +25,9 @@ pub enum VideoMessage {
         playing: bool,
         position_ms: u64,
     },
+    Seeked {
+        position_ms: u64,
+    },
     Ended,
     Error(String),
 }
@@ -232,6 +235,21 @@ impl VideoSession {
                             playing,
                             position_ms,
                         });
+                    }
+                    VideoEvent::Seeked { position_ms } => {
+                        // Keep seek acknowledgements even when the UI is
+                        // behind: discard the oldest queued frame if needed.
+                        let mut msg = VideoMessage::Seeked { position_ms };
+                        loop {
+                            match tx.try_send(msg) {
+                                Ok(()) => break,
+                                Err(async_channel::TrySendError::Full(returned)) => {
+                                    let _ = rx_drain.try_recv();
+                                    msg = returned;
+                                }
+                                Err(_) => break,
+                            }
+                        }
                     }
                     VideoEvent::Ended => {
                         let _ = tx.send_blocking(VideoMessage::Ended);

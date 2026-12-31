@@ -35,13 +35,39 @@ const TOOLBAR_HEIGHT: f32 = 44.0;
 const STATUSBAR_HEIGHT: f32 = 26.0;
 const VIEWER_PAD: f32 = 16.0;
 const PLAYER_GAP: f32 = 8.0;
-const PLAYER_QUALITY_W: f32 = 96.0;
-const PLAYER_CC_W: f32 = 64.0;
-const PLAYER_MUTE_W: f32 = 64.0;
-const PLAYER_SLIDER_W: f32 = 96.0;
-const PLAYER_PCT_W: f32 = 42.0;
-const PLAYER_FS_W: f32 = 90.0;
-const PLAYER_VLC_W: f32 = 46.0;
+const PLAYER_QUALITY_W: f32 = 82.0;
+const PLAYER_CC_W: f32 = 54.0;
+const PLAYER_MUTE_W: f32 = 54.0;
+const PLAYER_SLIDER_W: f32 = 80.0;
+const PLAYER_PCT_W: f32 = 38.0;
+const PLAYER_FS_W: f32 = 78.0;
+const PLAYER_VLC_W: f32 = 44.0;
+const SEEK_TIME_W: f32 = 64.0;
+const SEEK_ROW_GAP: f32 = 12.0;
+const SEEK_BAR_H: f32 = 30.0;
+
+/// Horizontal bounds `(start_x, width)` of the seek track in window
+/// coordinates. The row is inset by `VIEWER_PAD` on both sides with fixed
+/// time labels on either end; keep this in sync with the player layout.
+fn seek_track_bounds(window_w: f32) -> (f32, f32) {
+    let start = VIEWER_PAD + SEEK_TIME_W + SEEK_ROW_GAP;
+    let width = (window_w - 2.0 * VIEWER_PAD - 2.0 * SEEK_TIME_W - 2.0 * SEEK_ROW_GAP).max(1.0);
+    (start, width)
+}
+
+/// Human-readable messages that are progress/status text stored in
+/// `ViewerState::video_error`, not actual playback failures.
+fn video_status_is_loading(msg: &str) -> bool {
+    const PREFIXES: [&str; 6] = [
+        "Preparing",
+        "Downloading",
+        "Streaming",
+        "Starting",
+        "Switching",
+        "Loading",
+    ];
+    PREFIXES.iter().any(|prefix| msg.starts_with(prefix))
+}
 
 fn player_volume_slider_bounds(window_w: f32) -> (f32, f32) {
     let right_total = PLAYER_QUALITY_W
@@ -2610,6 +2636,14 @@ struct ViewerState {
     controls_visible: bool,
     /// True while the seek-bar thumb is being dragged with the mouse.
     seek_dragging: bool,
+    /// Hovered seek target shown in the time bubble above the seek bar.
+    seek_hover_ms: Option<u64>,
+    /// Seek target while dragging the thumb (displayed until the seek lands).
+    seek_drag_ms: Option<u64>,
+    /// Latest seek target sent to the player. Position updates from frames
+    /// decoded before the seek are ignored until a frame near this target
+    /// arrives, so the thumb/listener never jumps back to the old position.
+    pending_seek_ms: Option<u64>,
     /// True while the volume slider is being dragged with the mouse.
     volume_dragging: bool,
     /// Last position (ms) actually sent to the player while dragging, used to
@@ -2665,6 +2699,9 @@ impl ViewerState {
             subtitle_path: None,
             controls_visible: true,
             seek_dragging: false,
+            seek_hover_ms: None,
+            seek_drag_ms: None,
+            pending_seek_ms: None,
             volume_dragging: false,
             seek_drag_sent_ms: None,
             label_edit: None,
@@ -5331,6 +5368,7 @@ impl LocalViewApp {
                                 v.video_playing = true;
                                 v.video_ended = false;
                                 v.video_error = None;
+                                v.pending_seek_ms = None;
                             }
                             VideoMessage::Frame {
                                 width,
@@ -5338,7 +5376,20 @@ impl LocalViewApp {
                                 position_ms,
                                 bgra,
                             } => {
-                                v.video_pos_ms = position_ms;
+                                if let Some(target) = v.pending_seek_ms {
+                                    if target.abs_diff(position_ms) <= 500 {
+                                        v.pending_seek_ms = None;
+                                    } else {
+                                        // A frame decoded before the seek landed.
+                                        // Keep the target position and the old
+                                        // picture until the seek catches up, so the
+                                        // thumb never jumps back to the old spot.
+                                        return true;
+                                    }
+                                }
+                                if !v.seek_dragging {
+                                    v.video_pos_ms = position_ms;
+                                }
                                 v.video_ended = false;
                                 let old = v.video_frame.take();
                                 v.video_frame = bgra_to_render_image(width, height, bgra);
@@ -5346,14 +5397,22 @@ impl LocalViewApp {
                                     cx.drop_image(prev, None);
                                 }
                             }
+                            VideoMessage::Seeked { position_ms } => {
+                                if v.pending_seek_ms == Some(position_ms) {
+                                    v.pending_seek_ms = None;
+                                }
+                            }
                             VideoMessage::State {
                                 playing,
                                 position_ms,
                             } => {
                                 v.video_playing = playing;
-                                v.video_pos_ms = position_ms;
+                                if v.pending_seek_ms.is_none() && !v.seek_dragging {
+                                    v.video_pos_ms = position_ms;
+                                }
                             }
                             VideoMessage::Ended => {
+                                v.pending_seek_ms = None;
                                 v.video_playing = false;
                                 v.video_ended = true;
                                 if v.video_duration_ms > 0 {
@@ -5373,6 +5432,7 @@ impl LocalViewApp {
                             VideoMessage::Error(err) => {
                                 lv_log::error("video", &format!("playback error: {err}"));
                                 v.video_error = Some(err);
+                                v.pending_seek_ms = None;
                                 v.video_playing = false;
                                 if let Some(ref s) = v.video {
                                     s.stop();
@@ -6226,31 +6286,95 @@ impl LocalViewApp {
         cx.notify();
     }
 
-    /// Map a window x coordinate on the seek-bar row to a media position (the
-    /// track is inset by VIEWER_PAD on each side).
-    fn seek_bar_to_window_x(&mut self, window_x: f32, track_w: f32, cx: &mut Context<Self>) {
+    /// Map a window x coordinate to a media position on the seek track and
+    /// report whether the target was clamped to the buffered range.
+    fn seek_target_at(v: &ViewerState, window_x: f32, window_w: f32) -> (u64, bool) {
+        if v.video_duration_ms == 0 {
+            return (0, false);
+        }
+        let (start, width) = seek_track_bounds(window_w);
+        let frac = ((window_x - start) / width.max(1.0)).clamp(0.0, 1.0);
+        let raw = (frac * v.video_duration_ms as f32) as u64;
+        if let Some(limit) = Self::buffered_seek_limit(v)
+            && raw > limit
+        {
+            return (limit, true);
+        }
+        (raw, false)
+    }
+
+    /// Update the dragged seek target, throttling seek commands sent to the
+    /// player while the mouse stays down.
+    fn seek_bar_to_window_x(
+        &mut self,
+        window_x: f32,
+        window_w: f32,
+        cx: &mut Context<Self>,
+        force_send: bool,
+    ) {
         let mut clamped = false;
+        let mut sent = false;
         if let Some(v) = self.viewer.as_mut() {
             if v.video_duration_ms == 0 {
                 return;
             }
-            let frac = ((window_x - VIEWER_PAD) / track_w.max(1.0)).clamp(0.0, 1.0);
-            let mut target_ms = (frac * v.video_duration_ms as f32) as u64;
-            if let Some(limit) = Self::buffered_seek_limit(v)
-                && target_ms > limit
-            {
-                target_ms = limit;
-                clamped = true;
-            }
-            v.video_pos_ms = target_ms;
-            if let Some(ref s) = v.video {
+            let (target_ms, was_clamped) = Self::seek_target_at(v, window_x, window_w);
+            v.seek_drag_ms = Some(target_ms);
+            v.seek_hover_ms = None;
+            let should_send = force_send
+                || v.seek_drag_sent_ms
+                    .is_none_or(|last| last.abs_diff(target_ms) >= 250);
+            if should_send && let Some(ref s) = v.video {
                 s.send(VideoCommand::Seek {
                     position_ms: target_ms,
                 });
                 v.seek_drag_sent_ms = Some(target_ms);
+                v.pending_seek_ms = Some(target_ms);
+                sent = true;
+                clamped = was_clamped;
             }
         }
-        if clamped {
+        // Only notify once when the user releases/clicks outside the buffered
+        // range, so drag updates don't spam toasts.
+        if clamped && sent && force_send {
+            self.set_viewer_toast("Buffered range only - original is still downloading", cx);
+        }
+        cx.notify();
+    }
+
+    fn finish_seek_drag(&mut self, window_x: f32, window_w: f32, cx: &mut Context<Self>) {
+        let mut clamped = false;
+        let mut target = None;
+        if let Some(v) = self.viewer.as_mut() {
+            if !v.seek_dragging && v.seek_drag_ms.is_none() {
+                return;
+            }
+            let (target_ms, was_clamped) = Self::seek_target_at(v, window_x, window_w);
+            target = Some(target_ms);
+            clamped = was_clamped;
+            // A plain click already sent this exact target on mouse-down;
+            // don't restart the decoder a second time for the same spot.
+            if v.seek_drag_sent_ms == Some(target_ms) {
+                // Still waiting for that seek: hold the UI at the target.
+                // Already landed: keep the exact decoded position.
+                if v.pending_seek_ms.is_some() {
+                    v.video_pos_ms = target_ms;
+                }
+            } else {
+                v.video_pos_ms = target_ms;
+                if let Some(ref s) = v.video {
+                    s.send(VideoCommand::Seek {
+                        position_ms: target_ms,
+                    });
+                    v.pending_seek_ms = Some(target_ms);
+                }
+            }
+            v.seek_dragging = false;
+            v.seek_drag_sent_ms = None;
+            v.seek_drag_ms = None;
+            v.seek_hover_ms = None;
+        }
+        if clamped && target.is_some() {
             self.set_viewer_toast("Buffered range only - original is still downloading", cx);
         }
         cx.notify();
@@ -6276,6 +6400,7 @@ impl LocalViewApp {
                 clamped_hit = true;
             }
             v.video_pos_ms = target;
+            v.pending_seek_ms = Some(target);
             session.send(VideoCommand::Seek {
                 position_ms: target,
             });
@@ -6477,6 +6602,7 @@ impl LocalViewApp {
             v.original_header_end = 0;
             v.original_nonstream_noted = false;
             v.video_playing = false;
+            v.pending_seek_ms = None;
             v.video_error = Some(format!("Switching to {label}..."));
             v.controls_visible = true;
         }
@@ -6783,8 +6909,17 @@ impl LocalViewApp {
                                             2 * 1024 * 1024
                                         };
                                         let header_min = header_min.min(total.max(1));
+                                        // Matroska/WebM seeking needs the Cues
+                                        // index, which usually sits at the end of
+                                        // the file; seeking a still-growing file
+                                        // would block until the download finishes.
+                                        // Only start those progressively from the
+                                        // very beginning; mid-playback switches
+                                        // wait for the complete download.
+                                        let can_start_now = !webm_progressive || pos == 0;
                                         let ready = snap.done
-                                            || (total > 0
+                                            || (can_start_now
+                                                && total > 0
                                                 && snap.downloaded >= header_min
                                                 && snap.downloaded
                                                     >= need_pos.saturating_add(lead));
@@ -6834,6 +6969,8 @@ impl LocalViewApp {
                                     let rx = session.rx.clone();
                                     if let Some(v) = app.viewer.as_mut() {
                                         v.video = Some(session);
+                                        v.video_pos_ms = cur_pos;
+                                        v.pending_seek_ms = None;
                                         v.video_error = Some("Starting original stream...".into());
                                         v.video_playing = true;
                                         v.quality_original = true;
@@ -6888,6 +7025,8 @@ impl LocalViewApp {
                                         let rx = session.rx.clone();
                                         if let Some(v) = app.viewer.as_mut() {
                                             v.video = Some(session);
+                                            v.video_pos_ms = cur_pos;
+                                            v.pending_seek_ms = None;
                                             v.video_error = None;
                                             v.video_playing = true;
                                             v.quality_original = true;
@@ -13753,14 +13892,23 @@ impl LocalViewApp {
         let path_for_open: Option<PathBuf> = wall_item.as_local().map(|m| m.path.clone());
         let is_video = wall_item.is_video();
         let zoom = v.zoom;
-        let pos_label = format_duration(v.video_pos_ms);
-        let dur_label = format_duration(v.video_duration_ms);
         let playing = v.video_playing;
         let video_ended = v.video_ended;
         let has_video_session = v.video.is_some();
         let video_active = is_video && (has_video_session || video_ended);
         let video_duration_ms = v.video_duration_ms;
         let video_pos_ms = v.video_pos_ms;
+        let seek_hover_ms = v.seek_hover_ms;
+        let video_status = v.video_error.clone();
+        let video_loading = video_status
+            .as_deref()
+            .filter(|m| video_status_is_loading(m))
+            .map(str::to_string);
+        let video_failure = video_status
+            .as_deref()
+            .filter(|m| !video_status_is_loading(m))
+            .map(str::to_string);
+        let has_frame = v.video_frame.is_some();
         let video_volume = v.video_volume;
         let show_info = v.show_info;
         let has_vlc = self.vlc_path.is_some();
@@ -13775,85 +13923,19 @@ impl LocalViewApp {
 
         // ---- Main media body ----
         let body = if is_video {
-            if let Some(ref err) = v.video_error {
-                let is_loading = err.starts_with("Preparing")
-                    || err.starts_with("Downloading")
-                    || err.starts_with("Streaming");
-                let path_clone = path_for_open.clone();
-                let item_id_copy = item_id;
-                let is_cloud = wall_item.as_cloud().is_some();
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_3()
-                    .text_sm()
-                    .text_color(paint(if is_loading {
-                        pal().muted
-                    } else {
-                        pal().danger
-                    }))
-                    .child(if is_loading {
-                        err.clone()
-                    } else {
-                        format!("Playback error: {err}")
-                    })
-                    .when(!is_loading, |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .when_some(path_clone, |el2, p| {
-                                    el2.child(
-                                        div()
-                                            .id("open-default-vid-err")
-                                            .px_3()
-                                            .py_1p5()
-                                            .rounded_md()
-                                            .bg(paint(pal().accent))
-                                            .text_color(paint(0xffffff))
-                                            .cursor_pointer()
-                                            .child("Open in default app")
-                                            .on_click(cx.listener(move |_, _, _, _| {
-                                                let _ = open_in_default_app(&p);
-                                            })),
-                                    )
-                                })
-                                .when(is_cloud, |el2| {
-                                    el2.child(
-                                        div()
-                                            .id("retry-cloud-video")
-                                            .px_3()
-                                            .py_1p5()
-                                            .rounded_md()
-                                            .bg(paint(pal().surface_3))
-                                            .text_color(paint(pal().text))
-                                            .cursor_pointer()
-                                            .child("Retry")
-                                            .on_click(cx.listener(move |app, _, _, cx| {
-                                                if let Some(idx) = app
-                                                    .items
-                                                    .iter()
-                                                    .position(|w| w.id() == item_id_copy)
-                                                {
-                                                    app.open_viewer(idx, cx);
-                                                }
-                                            })),
-                                    )
-                                }),
-                        )
-                    })
-                    .into_any_element()
-            } else if let Some(ref frame) = v.video_frame {
+            if let Some(ref frame) = v.video_frame {
+                // Keep the last good frame on screen while switching quality or
+                // buffering the original; status is drawn as an overlay.
                 img(ImageSource::Render(frame.clone()))
                     .size_full()
                     .object_fit(ObjectFit::Contain)
                     .into_any_element()
+            } else if video_loading.is_some() || video_failure.is_some() {
+                div().size_full().into_any_element()
             } else {
                 div()
                     .text_sm()
-                    .text_color(paint(pal().muted))
+                    .text_color(paint(0xb8b8c4))
                     .child("Starting video decoder...")
                     .into_any_element()
             }
@@ -13992,6 +14074,173 @@ impl LocalViewApp {
                 None
             }
         });
+        // ---- Stage overlay (loading / error) ----
+        let loading_pct = buffered_pct;
+        let stage_overlay: Option<AnyElement> = if is_video {
+            if let Some(msg) = video_loading.clone() {
+                if has_frame {
+                    // Switching quality/original: keep the picture visible and
+                    // show a subtle status pill instead of blanking the stage.
+                    Some(
+                        div()
+                            .absolute()
+                            .top(px(14.0))
+                            .left(px(16.0))
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_full()
+                                    .bg(rgba(0x0b0b10e6))
+                                    .border_1()
+                                    .border_color(rgba(0xffffff2e))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(paint(0xe9eef8))
+                                    .child(msg),
+                            )
+                            .into_any_element(),
+                    )
+                } else {
+                    Some(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(paint(0xe9eef8))
+                                    .child(msg),
+                            )
+                            .when_some(loading_pct, |el, frac| {
+                                el.child(
+                                    div()
+                                        .w(px(260.0))
+                                        .h(px(4.0))
+                                        .rounded_full()
+                                        .bg(rgba(0xffffff2e))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(frac))
+                                                .rounded_full()
+                                                .bg(paint(pal().accent)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(paint(0x9a9aa8))
+                                    .child("Please wait..."),
+                            )
+                            .into_any_element(),
+                    )
+                }
+            } else if let Some(err) = video_failure.clone() {
+                let path_clone = path_for_open.clone();
+                let item_id_copy = item_id;
+                Some(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .bg(if has_frame {
+                            rgba(0x05070bd0)
+                        } else {
+                            rgba(0x00000000)
+                        })
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(paint(0xffffff))
+                                .child("Could not play this video"),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(620.0))
+                                .px_6()
+                                .text_sm()
+                                .text_center()
+                                .text_color(paint(pal().danger))
+                                .child(err),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("retry-video")
+                                        .px_4()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .bg(paint(pal().accent))
+                                        .hover(|s| s.bg(paint(pal().accent_hover)))
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(paint(0xffffff))
+                                        .cursor_pointer()
+                                        .child("Retry")
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            if let Some(idx) = app
+                                                .items
+                                                .iter()
+                                                .position(|w| w.id() == item_id_copy)
+                                            {
+                                                app.open_viewer(idx, cx);
+                                            }
+                                        })),
+                                )
+                                .when_some(path_clone, |el, p| {
+                                    el.child(
+                                        div()
+                                            .id("open-default-vid-err")
+                                            .px_4()
+                                            .py_1p5()
+                                            .rounded_md()
+                                            .bg(rgba(0xffffff1a))
+                                            .hover(|s| s.bg(rgba(0xffffff2e)))
+                                            .text_sm()
+                                            .text_color(paint(0xffffff))
+                                            .cursor_pointer()
+                                            .child("Open in default app")
+                                            .on_click(cx.listener(move |_, _, _, _| {
+                                                let _ = open_in_default_app(&p);
+                                            })),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(paint(0x9a9aa8))
+                                .child("You can also try opening the video in VLC below."),
+                        )
+                        .into_any_element(),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let cloud_extra: Option<(u32, u32, u64)> =
             wall_item.as_cloud().filter(|g| g.is_video).and_then(|g| {
                 let max_variant_edge = qualities
@@ -14316,56 +14565,206 @@ impl LocalViewApp {
         } else {
             None
         };
-        // The seek track is inset by VIEWER_PAD on each side (matches the drag math).
-        let seek_track_w = (f32::from(window.viewport_size().width) - 2.0 * VIEWER_PAD).max(1.0);
+        // The seek track is inset by fixed time labels and gaps (matches the
+        // drag/hover math in `seek_track_bounds`).
+        let window_w = f32::from(window.viewport_size().width);
+        let (_, seek_track_w) = seek_track_bounds(window_w);
+        let can_seek = is_video && has_video_session && video_duration_ms > 0;
+        let seek_drag_ms_now = v.seek_drag_ms;
+        let seek_dragging_now = v.seek_dragging;
+        let display_pos_ms = seek_drag_ms_now.unwrap_or(video_pos_ms);
+        let preview_ms = seek_drag_ms_now.or(seek_hover_ms);
+        let fill_pct = if video_duration_ms > 0 {
+            (display_pos_ms as f32 / video_duration_ms as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
         // ---- Seek bar (video only) ----
-        let seek_bar = if is_video && has_video_session && video_duration_ms > 0 {
-            let fill_pct = (video_pos_ms as f32 / video_duration_ms as f32).clamp(0.0, 1.0);
-            Some(
+        let seek_bar: Option<AnyElement> = if is_video {
+            let mut hit = div()
+                .id("seek-bar-track")
+                .w_full()
+                .h(px(SEEK_BAR_H))
+                .relative()
+                .flex()
+                .items_center()
+                .when(can_seek, |el| el.cursor_pointer());
+
+            let mut visual = div()
+                .w_full()
+                .h(px(6.0))
+                .rounded_full()
+                .bg(rgba(0xffffff2e))
+                .relative();
+            if let Some(bp) = buffered_pct {
+                visual = visual.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .h_full()
+                        .w(relative(bp.max(fill_pct)))
+                        .rounded_full()
+                        .bg(rgba(0xffffff3d)),
+                );
+            }
+            visual = visual.child(
                 div()
-                    .id("seek-bar-track")
-                    .w_full()
-                    .h(px(4.0))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(relative(fill_pct))
                     .rounded_full()
-                    .bg(rgba(0xffffff33))
-                    .relative()
-                    .cursor_pointer()
-                    // Buffered (downloaded) tail of the original, drawn under the
-                    // played progress like YouTube's seek bar.
-                    .when_some(buffered_pct, |el, bp| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .h_full()
-                                .w(relative(bp.max(fill_pct)))
-                                .rounded_full()
-                                .bg(paint(pal().accent))
-                                .opacity(0.38),
-                        )
-                    })
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .h_full()
-                            .w(relative(fill_pct))
-                            .rounded_full()
-                            .bg(paint(pal().accent)),
-                    )
+                    .bg(paint(pal().accent)),
+            );
+            hit = hit.child(visual);
+
+            // Hover target marker: shows exactly where a click would jump.
+            if let Some(hover_ms) = seek_hover_ms.filter(|_| can_seek && !seek_dragging_now) {
+                let frac = (hover_ms as f32 / video_duration_ms.max(1) as f32).clamp(0.0, 1.0);
+                let x = frac * seek_track_w;
+                hit = hit.child(
+                    div()
+                        .absolute()
+                        .top(px(6.0))
+                        .left(px((x - 1.0).clamp(0.0, (seek_track_w - 2.0).max(0.0))))
+                        .w(px(2.0))
+                        .h(px(SEEK_BAR_H - 12.0))
+                        .rounded_full()
+                        .bg(rgba(0xffffffb8)),
+                );
+            }
+
+            // Scrubber thumb.
+            let thumb_size = if seek_dragging_now {
+                16.0
+            } else if seek_hover_ms.is_some() {
+                14.0
+            } else {
+                12.0
+            };
+            let thumb_x = (fill_pct * seek_track_w - thumb_size / 2.0)
+                .clamp(0.0, (seek_track_w - thumb_size).max(0.0));
+            hit = hit.child(
+                div()
+                    .absolute()
+                    .top(px((SEEK_BAR_H - thumb_size) / 2.0))
+                    .left(px(thumb_x))
+                    .w(px(thumb_size))
+                    .h(px(thumb_size))
+                    .rounded_full()
+                    .bg(paint(0xffffff))
+                    .border_2()
+                    .border_color(paint(pal().accent))
+                    .shadow_sm(),
+            );
+
+            // Target time bubble shown while hovering or dragging.
+            if let Some(ms) = preview_ms.filter(|_| can_seek && video_duration_ms > 0) {
+                let frac = (ms as f32 / video_duration_ms as f32).clamp(0.0, 1.0);
+                let bubble_w = 66.0;
+                let bubble_x = (frac * seek_track_w - bubble_w / 2.0)
+                    .clamp(0.0, (seek_track_w - bubble_w).max(0.0));
+                hit = hit.child(
+                    div()
+                        .absolute()
+                        .top(px(-30.0))
+                        .left(px(bubble_x))
+                        .w(px(bubble_w))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .bg(paint(0x1b1b22))
+                        .border_1()
+                        .border_color(rgba(0xffffff3d))
+                        .shadow_md()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(paint(0xffffff))
+                        .child(format_duration(ms)),
+                );
+            }
+
+            if can_seek {
+                hit = hit
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |app, ev: &gpui::MouseDownEvent, _window, cx| {
+                        cx.listener(move |app, ev: &gpui::MouseDownEvent, window, cx| {
                             if let Some(v) = app.viewer.as_mut() {
                                 v.seek_dragging = true;
                                 v.seek_drag_sent_ms = None;
+                                v.seek_hover_ms = None;
                             }
-                            app.seek_bar_to_window_x(f32::from(ev.position.x), seek_track_w, cx);
+                            app.seek_bar_to_window_x(
+                                f32::from(ev.position.x),
+                                f32::from(window.viewport_size().width),
+                                cx,
+                                true,
+                            );
                         }),
-                    ),
+                    )
+                    .on_mouse_move(cx.listener(|app, ev: &gpui::MouseMoveEvent, window, cx| {
+                        let Some(v) = app.viewer.as_mut() else {
+                            return;
+                        };
+                        if v.seek_dragging || v.video_duration_ms == 0 {
+                            return;
+                        }
+                        let (target, _) = Self::seek_target_at(
+                            v,
+                            f32::from(ev.position.x),
+                            f32::from(window.viewport_size().width),
+                        );
+                        if v.seek_hover_ms != Some(target) {
+                            v.seek_hover_ms = Some(target);
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_exit(cx.listener(|app, _, _, cx| {
+                        if let Some(v) = app.viewer.as_mut()
+                            && v.seek_hover_ms.take().is_some()
+                        {
+                            cx.notify();
+                        }
+                    }));
+            }
+
+            let current_label = format_duration(preview_ms.unwrap_or(video_pos_ms));
+            Some(
+                div()
+                    .id("seek-bar-row")
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(SEEK_TIME_W))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(paint(0xe9eef8))
+                            .child(current_label),
+                    )
+                    .child(hit)
+                    .child(
+                        div()
+                            .w(px(SEEK_TIME_W))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .text_xs()
+                            .text_color(paint(0x9a9aa8))
+                            .child(if video_duration_ms > 0 {
+                                format_duration(video_duration_ms)
+                            } else {
+                                "--:--".to_string()
+                            }),
+                    )
+                    .into_any_element(),
             )
         } else {
             None
@@ -14378,29 +14777,35 @@ impl LocalViewApp {
             None => format!("Out of current view ({} items)", item_count),
         };
 
-        // ---- Classic player layout: title strip / video stage / control panel ----
+        // ---- Player layout: title strip / video stage / control panel ----
         let top_overlay = div()
-            .h(px(44.0))
+            .h(px(48.0))
             .flex_shrink_0()
             .w_full()
-            .px_4()
+            .px_3()
             .flex()
             .items_center()
             .gap_3()
-            .bg(paint(0x101014))
+            .bg(paint(0x0c0c11))
             .border_b_1()
-            .border_color(rgba(0xffffff14))
+            .border_color(rgba(0xffffff1a))
             .child(
                 div()
                     .id("viewer-close")
                     .px_3()
-                    .py_1()
+                    .py_1p5()
                     .rounded_md()
-                    .hover(|s| s.bg(rgba(0xffffff1a)))
+                    .bg(rgba(0xffffff10))
+                    .hover(|s| s.bg(rgba(0xffffff22)))
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(paint(0xffffff))
                     .cursor_pointer()
-                    .child("Close")
+                    .child("← Back")
+                    .child(div().text_xs().text_color(paint(0x8f8f9c)).child("Esc"))
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.close_viewer(cx);
                         app.focus_handle.focus(window, cx);
@@ -14425,7 +14830,7 @@ impl LocalViewApp {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(paint(0xa3a3ad))
+                            .text_color(paint(0x9a9aa8))
                             .whitespace_nowrap()
                             .child(position_label),
                     ),
@@ -14439,14 +14844,17 @@ impl LocalViewApp {
                         el.child(
                             div()
                                 .id("viewer-zoom-out")
-                                .px_2p5()
-                                .py_1()
+                                .w(px(30.0))
+                                .h(px(30.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded_md()
                                 .hover(|s| s.bg(rgba(0xffffff1a)))
                                 .text_sm()
                                 .text_color(paint(0xffffff))
                                 .cursor_pointer()
-                                .child("-")
+                                .child("−")
                                 .on_click(cx.listener(|app, _, _, cx| {
                                     if let Some(ref mut v) = app.viewer {
                                         v.zoom = (v.zoom / 1.25).max(0.5);
@@ -14456,18 +14864,21 @@ impl LocalViewApp {
                         )
                         .child(
                             div()
-                                .w(px(46.0))
+                                .w(px(44.0))
                                 .flex()
                                 .justify_center()
                                 .text_xs()
-                                .text_color(paint(0xa3a3ad))
+                                .text_color(paint(0x9a9aa8))
                                 .child(format!("{}%", (zoom * 100.0).round())),
                         )
                         .child(
                             div()
                                 .id("viewer-zoom-in")
-                                .px_2p5()
-                                .py_1()
+                                .w(px(30.0))
+                                .h(px(30.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded_md()
                                 .hover(|s| s.bg(rgba(0xffffff1a)))
                                 .text_sm()
@@ -14481,17 +14892,18 @@ impl LocalViewApp {
                                     }
                                 })),
                         )
+                        .child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(rgba(0xffffff1f)))
                     })
                     .when_some(path_for_open_top, |el, p| {
                         el.child(
                             div()
                                 .id("viewer-open-default")
-                                .px_2p5()
-                                .py_1()
+                                .px_3()
+                                .py_1p5()
                                 .rounded_md()
                                 .hover(|s| s.bg(rgba(0xffffff1a)))
                                 .text_xs()
-                                .text_color(paint(0xffffff))
+                                .text_color(paint(0xd4d4dc))
                                 .cursor_pointer()
                                 .child("Open in app")
                                 .on_click(cx.listener(move |_, _, _, _| {
@@ -14502,12 +14914,12 @@ impl LocalViewApp {
                     .child(
                         div()
                             .id("viewer-tags-top")
-                            .px_2p5()
-                            .py_1()
+                            .px_3()
+                            .py_1p5()
                             .rounded_md()
                             .hover(|s| s.bg(rgba(0xffffff1a)))
                             .text_xs()
-                            .text_color(paint(0xffffff))
+                            .text_color(paint(0xd4d4dc))
                             .cursor_pointer()
                             .child("Tags")
                             .on_click(cx.listener(|app, _, window, cx| {
@@ -14520,8 +14932,8 @@ impl LocalViewApp {
                     .child(
                         div()
                             .id("viewer-info-top")
-                            .px_2p5()
-                            .py_1()
+                            .px_3()
+                            .py_1p5()
                             .rounded_md()
                             .when(show_info, |s| s.bg(paint(pal().accent_dim)))
                             .hover(|s| s.bg(rgba(0xffffff1a)))
@@ -14529,7 +14941,7 @@ impl LocalViewApp {
                             .text_color(paint(if show_info {
                                 pal().accent_text
                             } else {
-                                0xffffff
+                                0xd4d4dc
                             }))
                             .cursor_pointer()
                             .child("Info")
@@ -14568,6 +14980,7 @@ impl LocalViewApp {
                     })
                     .child(body),
             )
+            .when_some(stage_overlay, |el, overlay| el.child(overlay))
             .when_some(info_card, |el, card| el.child(card))
             .when_some(subtitle_text, |el, text| {
                 el.child(
@@ -14660,7 +15073,7 @@ impl LocalViewApp {
                     .child(
                         div()
                             .id("viewer-prev")
-                            .w(px(52.0))
+                            .w(px(48.0))
                             .h(px(32.0))
                             .flex_shrink_0()
                             .flex()
@@ -14678,7 +15091,7 @@ impl LocalViewApp {
                         el.child(
                             div()
                                 .id("video-toggle-play")
-                                .w(px(84.0))
+                                .w(px(80.0))
                                 .h(px(32.0))
                                 .flex_shrink_0()
                                 .flex()
@@ -14704,7 +15117,7 @@ impl LocalViewApp {
                     .child(
                         div()
                             .id("viewer-next")
-                            .w(px(52.0))
+                            .w(px(48.0))
                             .h(px(32.0))
                             .flex_shrink_0()
                             .flex()
@@ -14730,7 +15143,7 @@ impl LocalViewApp {
                         .child(
                             div()
                                 .id("video-back-10")
-                                .w(px(52.0))
+                                .w(px(48.0))
                                 .h(px(32.0))
                                 .flex_shrink_0()
                                 .flex()
@@ -14749,7 +15162,7 @@ impl LocalViewApp {
                         .child(
                             div()
                                 .id("video-fwd-10")
-                                .w(px(52.0))
+                                .w(px(48.0))
                                 .h(px(32.0))
                                 .flex_shrink_0()
                                 .flex()
@@ -14764,15 +15177,6 @@ impl LocalViewApp {
                                 .on_click(
                                     cx.listener(|app, _, _, cx| app.seek_video_by(10_000, cx)),
                                 ),
-                        )
-                        .child(
-                            div()
-                                .w(px(96.0))
-                                .flex_shrink_0()
-                                .px_1()
-                                .text_xs()
-                                .text_color(paint(0xd4d4dc))
-                                .child(format!("{pos_label} / {dur_label}")),
                         )
                     })
                     .child(div().flex_1())
@@ -14945,6 +15349,7 @@ impl LocalViewApp {
                 .flex_col()
                 .on_mouse_move(
                     cx.listener(move |app, ev: &gpui::MouseMoveEvent, window, cx| {
+                        let window_w = f32::from(window.viewport_size().width);
                         let Some(v) = app.viewer.as_ref() else { return };
                         if v.volume_dragging {
                             if ev.pressed_button != Some(MouseButton::Left) {
@@ -14953,65 +15358,39 @@ impl LocalViewApp {
                                 }
                                 return;
                             }
-                            app.volume_from_window_x(
-                                f32::from(ev.position.x),
-                                f32::from(window.viewport_size().width),
-                                cx,
-                            );
+                            app.volume_from_window_x(f32::from(ev.position.x), window_w, cx);
                             return;
                         }
                         if !v.seek_dragging {
                             return;
                         }
+                        // If the button was released outside the window we may
+                        // only see a move with no button held: finish the drag
+                        // at the current pointer position instead of sticking.
                         if ev.pressed_button != Some(MouseButton::Left) {
-                            if let Some(v) = app.viewer.as_mut() {
-                                v.seek_dragging = false;
-                                v.seek_drag_sent_ms = None;
-                            }
+                            app.finish_seek_drag(f32::from(ev.position.x), window_w, cx);
                             return;
                         }
-                        let frac = ((f32::from(ev.position.x) - VIEWER_PAD)
-                            / seek_track_w.max(1.0))
-                        .clamp(0.0, 1.0);
-                        let mut pos = (frac * v.video_duration_ms as f32) as u64;
-                        if let Some(limit) = Self::buffered_seek_limit(v) {
-                            pos = pos.min(limit);
-                        }
-                        let should_send = v
-                            .seek_drag_sent_ms
-                            .is_none_or(|last| last.abs_diff(pos) >= 700);
-                        if should_send {
-                            app.seek_bar_to_window_x(f32::from(ev.position.x), seek_track_w, cx);
-                        } else if let Some(v) = app.viewer.as_mut() {
-                            v.video_pos_ms = pos;
-                            cx.notify();
-                        }
+                        app.seek_bar_to_window_x(f32::from(ev.position.x), window_w, cx, false);
                     }),
                 )
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |app, ev: &gpui::MouseUpEvent, window, cx| {
+                        let window_w = f32::from(window.viewport_size().width);
                         let (was_seek, was_volume) = app
                             .viewer
-                            .as_mut()
-                            .map(|v| {
-                                let s = v.seek_dragging;
-                                let vol = v.volume_dragging;
-                                v.seek_dragging = false;
-                                v.volume_dragging = false;
-                                v.seek_drag_sent_ms = None;
-                                (s, vol)
-                            })
+                            .as_ref()
+                            .map(|v| (v.seek_dragging, v.volume_dragging))
                             .unwrap_or((false, false));
                         if was_seek {
-                            app.seek_bar_to_window_x(f32::from(ev.position.x), seek_track_w, cx);
+                            app.finish_seek_drag(f32::from(ev.position.x), window_w, cx);
                         }
                         if was_volume {
-                            app.volume_from_window_x(
-                                f32::from(ev.position.x),
-                                f32::from(window.viewport_size().width),
-                                cx,
-                            );
+                            if let Some(v) = app.viewer.as_mut() {
+                                v.volume_dragging = false;
+                            }
+                            app.volume_from_window_x(f32::from(ev.position.x), window_w, cx);
                         }
                     }),
                 )
@@ -15661,5 +16040,40 @@ mod tests {
             item: unknown,
         };
         assert_eq!(unknown.resolution_pixels(), 0);
+    }
+
+    #[test]
+    fn video_loading_status_is_not_treated_as_failure() {
+        for msg in [
+            "Preparing stream...",
+            "Downloading original 42%...",
+            "Starting original stream...",
+            "Switching to 1080p...",
+            "Streaming original in VLC",
+            "Loading video",
+        ] {
+            assert!(video_status_is_loading(msg), "{msg}");
+        }
+        for msg in [
+            "ffmpeg produced no video frames",
+            "Could not play the original .mkv in the built-in player",
+            "Original download failed: timeout",
+            "Quality switch failed: network error",
+            "Download failed: HTTP 500",
+        ] {
+            assert!(!video_status_is_loading(msg), "{msg}");
+        }
+    }
+
+    #[test]
+    fn seek_track_bounds_match_player_row_insets() {
+        let window_w = 1280.0;
+        let (start, width) = seek_track_bounds(window_w);
+        assert!((start - (VIEWER_PAD + SEEK_TIME_W + SEEK_ROW_GAP)).abs() < 0.01);
+        let end = start + width + SEEK_ROW_GAP + SEEK_TIME_W + VIEWER_PAD;
+        assert!((end - window_w).abs() < 0.01);
+        // Extremely narrow windows still yield a usable track instead of NaN.
+        let (_, narrow) = seek_track_bounds(10.0);
+        assert!((narrow - 1.0).abs() < 0.01);
     }
 }
