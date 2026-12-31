@@ -37,9 +37,9 @@ A lightweight, Windows-first desktop client for browsing local media folders and
 - Classic persistent desktop video player layout: title strip, full video stage, seek bar and control panel with Prev/Play-Pause/Next, ±10s, time, quality, subtitles, mute + volume slider, fullscreen, and an explicit VLC button.
 - Video playback:
   - Windows built-in Media Foundation backend with GPU video processing, hardware decoding when available, correct colour conversion (BT.601 / BT.709 / BT.2020, limited and full range), and HDR tone mapping.
-  - Optional FFmpeg GPU backend (CUDA/NVDEC decode + Lanczos GPU scaling) when FFmpeg is installed or downloaded from Settings; never bundled.
+  - Optional FFmpeg backend (CUDA/NVDEC decode + Lanczos GPU scaling when available, with an automatic software FFmpeg fallback for machines without CUDA/NVDEC) when FFmpeg is installed or downloaded from Settings; never bundled.
   - WASAPI audio output with audio-clock-driven A/V sync.
-  - Seek bar with click and drag seeking, keyboard shortcuts, volume/mute, and fullscreen.
+  - Seek bar with a draggable scrubber thumb, buffered-range indicator, hover/drag time preview bubble, click and drag seeking, keyboard shortcuts, volume/mute, and fullscreen. Playback controls stay visible while loading or buffering, and the last video frame stays on screen when switching quality.
   - External subtitles (SRT / VTT) and sidecar subtitle auto-loading.
   - Pauses on the final frame at end of playback; no automatic looping.
 - Google Photos video streaming:
@@ -204,7 +204,7 @@ Unsigned Windows installers trigger SmartScreen warnings, and macOS requires Dev
 - Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## FFmpeg dependency
-FFmpeg is an **optional runtime dependency** for GPU-accelerated decoding and scaling on Windows. It is **not bundled** with Google Photos Desktop Client or its release packages.
+FFmpeg is an **optional runtime dependency** for GPU-accelerated decoding and scaling on Windows, and as an automatic software fallback for formats such as Matroska/WebM that Media Foundation cannot open. It is **not bundled** with Google Photos Desktop Client or its release packages.
 
 - **Existing installation:** if FFmpeg is already available (`FFMPEG_PATH`, a standard install location, or `PATH`), the app uses it automatically.
 - **Download from Settings:** if no FFmpeg is found, open **Settings → Playback → FFmpeg GPU backend** and click **Download FFmpeg**. The app downloads the LGPL Windows build from [FFmpeg-Builds/FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds), verifies the SHA-256 digest published by GitHub, extracts only `ffmpeg.exe` into the app data folder, and verifies that it starts. A downloaded copy can be removed from the same panel.
