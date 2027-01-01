@@ -2715,7 +2715,7 @@ dependencies = [
  "exr",
  "gif",
  "image-webp",
- "moxcms",
+ "moxcms 0.8.2",
  "num-traits",
  "png",
  "qoi",
@@ -3160,7 +3160,7 @@ dependencies = [
  "lv-google",
  "lv-log",
  "lv-platform",
- "moxcms",
+ "moxcms 0.9.3",
  "notify",
  "serde_json",
  "sha2",
@@ -3381,6 +3381,16 @@ name = "moxcms"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
+dependencies = [
+ "num-traits",
+ "pxfm",
+]
+
+[[package]]
+name = "moxcms"
+version = "0.9.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f3bde630df94effd8757e7c27b9d9871141a5f79f1b39727c7ace2e47c5a0bf"
 dependencies = [
  "num-traits",
  "pxfm",
