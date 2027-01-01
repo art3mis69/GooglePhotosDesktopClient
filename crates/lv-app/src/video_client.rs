@@ -9,9 +9,7 @@ use std::thread;
 #[derive(Debug)]
 pub enum VideoMessage {
     Ready {
-        #[allow(dead_code)]
         width: u32,
-        #[allow(dead_code)]
         height: u32,
         duration_ms: u64,
     },
@@ -168,6 +166,7 @@ impl VideoSession {
         thread::spawn(move || {
             let reader = BufReader::new(stdout);
             let mut shm: Option<ShmFrameReader> = None;
+            let mut terminal_error = false;
 
             for line in reader.lines() {
                 let Ok(line) = line else {
@@ -189,6 +188,7 @@ impl VideoSession {
                                 let _ = tx.send_blocking(VideoMessage::Error(format!(
                                     "failed to open video frame buffer: {err}"
                                 )));
+                                terminal_error = true;
                                 break;
                             }
                         }
@@ -209,21 +209,33 @@ impl VideoSession {
                         {
                             // Keep the latest frame when the UI falls behind:
                             // drop the oldest queued frame instead of the newest.
+                            // Control events are never dropped.
                             let mut msg = VideoMessage::Frame {
                                 width: frame.width,
                                 height: frame.height,
                                 position_ms,
                                 bgra: frame.bgra,
                             };
+                            let mut held = Vec::new();
                             loop {
                                 match tx.try_send(msg) {
                                     Ok(()) => break,
                                     Err(async_channel::TrySendError::Full(returned)) => {
-                                        let _ = rx_drain.try_recv();
                                         msg = returned;
+                                        match rx_drain.try_recv() {
+                                            Ok(VideoMessage::Frame { .. }) => {}
+                                            Ok(other) => held.push(other),
+                                            Err(_) => {}
+                                        }
                                     }
-                                    Err(_) => break,
+                                    Err(_) => {
+                                        held.clear();
+                                        break;
+                                    }
                                 }
+                            }
+                            for m in held {
+                                let _ = tx.send_blocking(m);
                             }
                         }
                     }
@@ -231,35 +243,35 @@ impl VideoSession {
                         playing,
                         position_ms,
                     } => {
-                        let _ = tx.try_send(VideoMessage::State {
+                        // Playback-state updates must never be dropped when
+                        // frames are queued; the UI relies on them for the
+                        // pause/play indicator and status bar.
+                        let _ = tx.send_blocking(VideoMessage::State {
                             playing,
                             position_ms,
                         });
                     }
                     VideoEvent::Seeked { position_ms } => {
-                        // Keep seek acknowledgements even when the UI is
-                        // behind: discard the oldest queued frame if needed.
-                        let mut msg = VideoMessage::Seeked { position_ms };
-                        loop {
-                            match tx.try_send(msg) {
-                                Ok(()) => break,
-                                Err(async_channel::TrySendError::Full(returned)) => {
-                                    let _ = rx_drain.try_recv();
-                                    msg = returned;
-                                }
-                                Err(_) => break,
-                            }
-                        }
+                        let _ = tx.send_blocking(VideoMessage::Seeked { position_ms });
                     }
                     VideoEvent::Ended => {
+                        // The player stays alive at the end so Replay/Stop can
+                        // reuse the same session; keep reading its events.
                         let _ = tx.send_blocking(VideoMessage::Ended);
-                        break;
                     }
                     VideoEvent::Error { message } => {
                         let _ = tx.send_blocking(VideoMessage::Error(message));
+                        terminal_error = true;
                         break;
                     }
                 }
+            }
+            if !terminal_error {
+                // The helper exited without reporting an error (crash / killed
+                // process). Tell the UI so it does not stay in "Playing".
+                let _ = tx.send_blocking(VideoMessage::Error(
+                    "video player stopped unexpectedly".to_string(),
+                ));
             }
         });
 
