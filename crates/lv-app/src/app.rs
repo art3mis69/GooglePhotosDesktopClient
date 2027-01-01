@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, AppContext, Context, FocusHandle, Focusable, FontWeight, ImageSource,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Render,
     RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, WindowAppearance, div, img, point, px, relative, rgba,
+    Window, WindowAppearance, div, img, point, px, relative, rgba, svg,
 };
 use image::{Frame, RgbaImage};
 use lv_core::{
@@ -33,26 +33,26 @@ const SIDEBAR_WIDTH: f32 = 204.0;
 const TOPBAR_HEIGHT: f32 = 52.0;
 const TOOLBAR_HEIGHT: f32 = 44.0;
 const STATUSBAR_HEIGHT: f32 = 26.0;
-const VIEWER_PAD: f32 = 16.0;
-const PLAYER_GAP: f32 = 8.0;
-const PLAYER_QUALITY_W: f32 = 82.0;
-const PLAYER_CC_W: f32 = 54.0;
-const PLAYER_MUTE_W: f32 = 54.0;
-const PLAYER_SLIDER_W: f32 = 80.0;
-const PLAYER_PCT_W: f32 = 38.0;
-const PLAYER_FS_W: f32 = 78.0;
-const PLAYER_VLC_W: f32 = 44.0;
-const SEEK_TIME_W: f32 = 64.0;
-const SEEK_ROW_GAP: f32 = 12.0;
-const SEEK_BAR_H: f32 = 30.0;
+const PLAYER_ROW_PAD: f32 = 8.0;
+const PLAYER_GAP: f32 = 4.0;
+const PLAYER_SEEK_H: f32 = 30.0;
+const PLAYER_TRANSPORT_H: f32 = 40.0;
+const PLAYER_STATUS_H: f32 = 24.0;
+const PLAYER_BTN_W: f32 = 30.0;
+const PLAYER_BTN_H: f32 = 28.0;
+const PLAYER_QUALITY_W: f32 = 78.0;
+const PLAYER_CC_W: f32 = 34.0;
+const PLAYER_MUTE_W: f32 = 30.0;
+const PLAYER_SLIDER_W: f32 = 84.0;
+const PLAYER_PCT_W: f32 = 44.0;
+const PLAYER_FS_W: f32 = 30.0;
+const PLAYER_VLC_W: f32 = 38.0;
 
-/// Horizontal bounds `(start_x, width)` of the seek track in window
-/// coordinates. The row is inset by `VIEWER_PAD` on both sides with fixed
-/// time labels on either end; keep this in sync with the player layout.
+/// Horizontal bounds `(start_x, width)` of the full-width MPC-HC-style seek
+/// strip in window coordinates. The strip spans the whole window, so mouse
+/// x coordinates map directly onto playback time.
 fn seek_track_bounds(window_w: f32) -> (f32, f32) {
-    let start = VIEWER_PAD + SEEK_TIME_W + SEEK_ROW_GAP;
-    let width = (window_w - 2.0 * VIEWER_PAD - 2.0 * SEEK_TIME_W - 2.0 * SEEK_ROW_GAP).max(1.0);
-    (start, width)
+    (0.0, window_w.max(1.0))
 }
 
 /// Human-readable messages that are progress/status text stored in
@@ -78,7 +78,7 @@ fn player_volume_slider_bounds(window_w: f32) -> (f32, f32) {
         + PLAYER_FS_W
         + PLAYER_VLC_W
         + 6.0 * PLAYER_GAP;
-    let right_start = window_w - VIEWER_PAD - right_total;
+    let right_start = window_w - PLAYER_ROW_PAD - right_total;
     let slider_start = right_start
         + PLAYER_QUALITY_W
         + PLAYER_GAP
@@ -87,6 +87,79 @@ fn player_volume_slider_bounds(window_w: f32) -> (f32, f32) {
         + PLAYER_MUTE_W
         + PLAYER_GAP;
     (slider_start, PLAYER_SLIDER_W)
+}
+
+const ICON_PLAY: &[u8] = include_bytes!("../assets/icons/play.svg");
+const ICON_PAUSE: &[u8] = include_bytes!("../assets/icons/pause.svg");
+const ICON_STOP: &[u8] = include_bytes!("../assets/icons/stop.svg");
+const ICON_PREV: &[u8] = include_bytes!("../assets/icons/prev.svg");
+const ICON_NEXT: &[u8] = include_bytes!("../assets/icons/next.svg");
+const ICON_REW: &[u8] = include_bytes!("../assets/icons/rew.svg");
+const ICON_FF: &[u8] = include_bytes!("../assets/icons/ff.svg");
+const ICON_VOLUME: &[u8] = include_bytes!("../assets/icons/volume.svg");
+const ICON_MUTE: &[u8] = include_bytes!("../assets/icons/mute.svg");
+const ICON_FULLSCREEN: &[u8] = include_bytes!("../assets/icons/fullscreen.svg");
+const ICON_WINDOWED: &[u8] = include_bytes!("../assets/icons/windowed.svg");
+
+/// Compact square icon button used by the MPC-HC-style transport row.
+fn player_icon_button(
+    id: &'static str,
+    icon: &'static [u8],
+    enabled: bool,
+    active: bool,
+    cx: &mut Context<LocalViewApp>,
+    on_click: impl Fn(&mut LocalViewApp, &gpui::ClickEvent, &mut Window, &mut Context<LocalViewApp>)
+    + 'static,
+) -> AnyElement {
+    let color = if active {
+        0xffffff
+    } else if enabled {
+        0xdddddd
+    } else {
+        0x6f6f6f
+    };
+    div()
+        .id(id)
+        .w(px(PLAYER_BTN_W))
+        .h(px(PLAYER_BTN_H))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .when(active, |el| el.bg(rgba(0xffffff1f)))
+        .when(enabled, |el| {
+            el.hover(|s| s.bg(rgba(0xffffff1f))).cursor_pointer()
+        })
+        .child(
+            svg()
+                .data(icon)
+                .w(px(16.0))
+                .h(px(16.0))
+                .text_color(paint(color)),
+        )
+        .on_click(cx.listener(on_click))
+        .into_any_element()
+}
+
+/// Short container label for the MPC-HC-style status bar (e.g. "MP4", "MKV").
+fn video_container_label(file_name: &str) -> String {
+    let ext = file_name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    match ext.as_str() {
+        "" => "Video".to_string(),
+        "MP4" | "M4V" => "MP4".to_string(),
+        "MKV" => "MKV".to_string(),
+        "WEBM" => "WebM".to_string(),
+        "MOV" => "MOV".to_string(),
+        "AVI" => "AVI".to_string(),
+        "TS" | "M2TS" | "MTS" => "MPEG-TS".to_string(),
+        other => other.to_string(),
+    }
 }
 const TARGET_ROW_HEIGHT: f32 = 196.0;
 const TILE_GAP: f32 = 8.0;
@@ -2582,9 +2655,16 @@ struct ViewerState {
     video_playing: bool,
     /// True after the video reached EOF; pressing Play restarts it.
     video_ended: bool,
+    /// True after the user pressed Stop (paused at the start, not EOF).
+    video_stopped: bool,
     video_pos_ms: u64,
     video_duration_ms: u64,
+    /// Output frame dimensions reported by the player (for the status bar).
+    video_width: u32,
+    video_height: u32,
     video_volume: f32,
+    /// Last non-zero volume so unmuting restores the user's level.
+    video_volume_before_mute: f32,
     video_error: Option<String>,
     /// temp file path for downloaded cloud media (deleted on close)
     cloud_temp_path: Option<PathBuf>,
@@ -2670,9 +2750,13 @@ impl ViewerState {
             video_frame: None,
             video_playing: false,
             video_ended: false,
+            video_stopped: false,
             video_pos_ms: 0,
             video_duration_ms: 0,
+            video_width: 0,
+            video_height: 0,
             video_volume: 1.0,
+            video_volume_before_mute: 1.0,
             video_error: None,
             cloud_temp_path: None,
             stream_proxy: None,
@@ -5359,14 +5443,23 @@ impl LocalViewApp {
                             return false;
                         }
                         match msg {
-                            VideoMessage::Ready { duration_ms, .. } => {
+                            VideoMessage::Ready {
+                                width,
+                                height,
+                                duration_ms,
+                            } => {
                                 // Single-file DASH init segments may report 0;
                                 // keep the duration we already know from metadata.
                                 if duration_ms > 0 {
                                     v.video_duration_ms = duration_ms;
                                 }
+                                if width > 0 && height > 0 {
+                                    v.video_width = width;
+                                    v.video_height = height;
+                                }
                                 v.video_playing = true;
                                 v.video_ended = false;
+                                v.video_stopped = false;
                                 v.video_error = None;
                                 v.pending_seek_ms = None;
                             }
@@ -5390,6 +5483,10 @@ impl LocalViewApp {
                                 if !v.seek_dragging {
                                     v.video_pos_ms = position_ms;
                                 }
+                                if width > 0 && height > 0 {
+                                    v.video_width = width;
+                                    v.video_height = height;
+                                }
                                 v.video_ended = false;
                                 let old = v.video_frame.take();
                                 v.video_frame = bgra_to_render_image(width, height, bgra);
@@ -5398,42 +5495,46 @@ impl LocalViewApp {
                                 }
                             }
                             VideoMessage::Seeked { position_ms } => {
-                                if v.pending_seek_ms == Some(position_ms) {
-                                    v.pending_seek_ms = None;
-                                }
+                                // The acknowledgement arrives before the preview
+                                // frame is decoded; keep `pending_seek_ms` until a
+                                // frame near the target actually arrives so stale
+                                // pre-seek frames can never move the thumb back.
+                                let _ = position_ms;
                             }
                             VideoMessage::State {
                                 playing,
                                 position_ms,
                             } => {
                                 v.video_playing = playing;
+                                if playing {
+                                    v.video_ended = false;
+                                    v.video_stopped = false;
+                                }
                                 if v.pending_seek_ms.is_none() && !v.seek_dragging {
                                     v.video_pos_ms = position_ms;
                                 }
                             }
                             VideoMessage::Ended => {
+                                // Keep the player process and proxies alive: the
+                                // backend stays at EOF so Replay/Stop/seek can
+                                // reuse the same session instead of re-downloading.
                                 v.pending_seek_ms = None;
                                 v.video_playing = false;
                                 v.video_ended = true;
+                                v.video_stopped = false;
+                                v.seek_dragging = false;
+                                v.seek_drag_ms = None;
+                                v.seek_drag_sent_ms = None;
                                 if v.video_duration_ms > 0 {
                                     v.video_pos_ms = v.video_duration_ms;
                                 }
-                                if let Some(ref s) = v.video {
-                                    s.stop();
-                                }
-                                v.video = None;
-                                v.stream_proxy = None;
-                                v.growing_server = None;
-                                v.original_downloading = false;
-                                v.download_progress = None;
-                                cx.notify();
-                                return false;
                             }
                             VideoMessage::Error(err) => {
                                 lv_log::error("video", &format!("playback error: {err}"));
                                 v.video_error = Some(err);
                                 v.pending_seek_ms = None;
                                 v.video_playing = false;
+                                v.video_stopped = false;
                                 if let Some(ref s) = v.video {
                                     s.stop();
                                 }
@@ -6247,12 +6348,39 @@ impl LocalViewApp {
         }
         let Some(ref mut v) = self.viewer else { return };
         let Some(ref session) = v.video else { return };
-        v.video_playing = !v.video_playing;
+        if v.video_ended {
+            // The player stayed alive at EOF: Play restarts it from 0.
+            v.video_ended = false;
+            v.video_pos_ms = 0;
+            v.pending_seek_ms = Some(0);
+            v.video_playing = true;
+        } else {
+            v.video_playing = !v.video_playing;
+        }
+        v.video_stopped = false;
         session.send(if v.video_playing {
             VideoCommand::Play
         } else {
             VideoCommand::Pause
         });
+        cx.notify();
+    }
+
+    /// MPC-HC-style Stop: pause playback and return to the first frame.
+    fn stop_playback(&mut self, cx: &mut Context<Self>) {
+        let Some(ref mut v) = self.viewer else { return };
+        let Some(ref session) = v.video else { return };
+        session.send(VideoCommand::Pause);
+        session.send(VideoCommand::Seek { position_ms: 0 });
+        v.video_playing = false;
+        v.video_ended = false;
+        v.video_stopped = true;
+        v.video_pos_ms = 0;
+        v.pending_seek_ms = Some(0);
+        v.seek_dragging = false;
+        v.seek_drag_ms = None;
+        v.seek_drag_sent_ms = None;
+        v.seek_hover_ms = None;
         cx.notify();
     }
 
@@ -6279,6 +6407,9 @@ impl LocalViewApp {
         let level = ((window_x - start) / width.max(1.0)).clamp(0.0, 1.0);
         if let Some(v) = self.viewer.as_mut() {
             v.video_volume = level;
+            if level > 0.0 {
+                v.video_volume_before_mute = level;
+            }
             if let Some(ref session) = v.video {
                 session.send(VideoCommand::Volume { level });
             }
@@ -6330,6 +6461,8 @@ impl LocalViewApp {
                 });
                 v.seek_drag_sent_ms = Some(target_ms);
                 v.pending_seek_ms = Some(target_ms);
+                v.video_ended = false;
+                v.video_stopped = false;
                 sent = true;
                 clamped = was_clamped;
             }
@@ -6367,6 +6500,8 @@ impl LocalViewApp {
                         position_ms: target_ms,
                     });
                     v.pending_seek_ms = Some(target_ms);
+                    v.video_ended = false;
+                    v.video_stopped = false;
                 }
             }
             v.seek_dragging = false;
@@ -6380,19 +6515,17 @@ impl LocalViewApp {
         cx.notify();
     }
 
-    fn seek_video_by(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
+    /// Seek to an absolute position, clamping to the media duration and (while
+    /// the original is still downloading) to the buffered range.
+    fn seek_video_to(&mut self, target_ms: u64, cx: &mut Context<Self>) {
         let mut clamped_hit = false;
         {
             let Some(ref mut v) = self.viewer else { return };
             let Some(ref session) = v.video else { return };
-            let cur = v.video_pos_ms as i64;
-            let mut target = cur + delta_ms;
+            let mut target = target_ms;
             if v.video_duration_ms > 0 {
-                target = target.clamp(0, v.video_duration_ms.saturating_sub(500) as i64);
-            } else {
-                target = target.max(0);
+                target = target.min(v.video_duration_ms.saturating_sub(500));
             }
-            let mut target = target as u64;
             if let Some(limit) = Self::buffered_seek_limit(v)
                 && target > limit
             {
@@ -6401,6 +6534,8 @@ impl LocalViewApp {
             }
             v.video_pos_ms = target;
             v.pending_seek_ms = Some(target);
+            v.video_ended = false;
+            v.video_stopped = false;
             session.send(VideoCommand::Seek {
                 position_ms: target,
             });
@@ -6411,11 +6546,21 @@ impl LocalViewApp {
         cx.notify();
     }
 
+    fn seek_video_by(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
+        let Some(ref v) = self.viewer else { return };
+        let cur = v.video_pos_ms as i64;
+        let target = (cur + delta_ms).max(0) as u64;
+        self.seek_video_to(target, cx);
+    }
+
     fn adjust_volume(&mut self, delta: f32, cx: &mut Context<Self>) {
         let Some(ref mut v) = self.viewer else { return };
         let Some(ref session) = v.video else { return };
         let new_vol = (v.video_volume + delta).clamp(0.0, 1.0);
         v.video_volume = new_vol;
+        if new_vol > 0.0 {
+            v.video_volume_before_mute = new_vol;
+        }
         session.send(VideoCommand::Volume { level: new_vol });
         cx.notify();
     }
@@ -6423,7 +6568,16 @@ impl LocalViewApp {
     fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         let Some(ref mut v) = self.viewer else { return };
         let Some(ref session) = v.video else { return };
-        v.video_volume = if v.video_volume > 0.0 { 0.0 } else { 0.8 };
+        if v.video_volume > 0.0 {
+            v.video_volume_before_mute = v.video_volume;
+            v.video_volume = 0.0;
+        } else {
+            v.video_volume = if v.video_volume_before_mute > 0.0 {
+                v.video_volume_before_mute
+            } else {
+                0.8
+            };
+        }
         session.send(VideoCommand::Volume {
             level: v.video_volume,
         });
@@ -6602,6 +6756,8 @@ impl LocalViewApp {
             v.original_header_end = 0;
             v.original_nonstream_noted = false;
             v.video_playing = false;
+            v.video_ended = false;
+            v.video_stopped = false;
             v.pending_seek_ms = None;
             v.video_error = Some(format!("Switching to {label}..."));
             v.controls_visible = true;
@@ -6655,6 +6811,8 @@ impl LocalViewApp {
                                     v.video_error = None;
                                     v.video = Some(session);
                                     v.video_playing = true;
+                                    v.video_ended = false;
+                                    v.video_stopped = false;
                                     v.quality_original = false;
                                     if actual_h > 0 {
                                         v.quality_actual = Some(actual_h);
@@ -6973,6 +7131,8 @@ impl LocalViewApp {
                                         v.pending_seek_ms = None;
                                         v.video_error = Some("Starting original stream...".into());
                                         v.video_playing = true;
+                                        v.video_ended = false;
+                                        v.video_stopped = false;
                                         v.quality_original = true;
                                         v.quality_actual = None;
                                         v.controls_visible = true;
@@ -7029,6 +7189,8 @@ impl LocalViewApp {
                                             v.pending_seek_ms = None;
                                             v.video_error = None;
                                             v.video_playing = true;
+                                            v.video_ended = false;
+                                            v.video_stopped = false;
                                             v.quality_original = true;
                                             v.quality_actual = None;
                                             v.controls_visible = true;
@@ -7858,6 +8020,9 @@ impl LocalViewApp {
                     }
                 }
                 "space" | "k" => self.toggle_play_pause(cx),
+                "s" => self.stop_playback(cx),
+                "home" => self.seek_video_to(0, cx),
+                "end" => self.seek_video_to(u64::MAX, cx),
                 "left" => {
                     let step = if ctrl {
                         60_000
@@ -7894,7 +8059,13 @@ impl LocalViewApp {
                 "b" => self.toggle_subtitles(cx),
                 "v" => self.open_current_in_vlc(cx),
                 "f11" | "enter" if key == "f11" || alt => self.toggle_fullscreen(window, cx),
-                "f" => self.toggle_favorite(cx),
+                "f" => {
+                    if is_video {
+                        self.toggle_fullscreen(window, cx);
+                    } else {
+                        self.toggle_favorite(cx);
+                    }
+                }
                 "=" | "+" => {
                     if is_video {
                         self.adjust_volume(0.05, cx);
@@ -13894,10 +14065,15 @@ impl LocalViewApp {
         let zoom = v.zoom;
         let playing = v.video_playing;
         let video_ended = v.video_ended;
+        let video_stopped = v.video_stopped;
         let has_video_session = v.video.is_some();
         let video_active = is_video && (has_video_session || video_ended);
         let video_duration_ms = v.video_duration_ms;
         let video_pos_ms = v.video_pos_ms;
+        let (source_w, source_h) = match wall_item.as_cloud() {
+            Some(g) if g.width > 0 && g.height > 0 => (g.width, g.height),
+            _ => (v.video_width, v.video_height),
+        };
         let seek_hover_ms = v.seek_hover_ms;
         let video_status = v.video_error.clone();
         let video_loading = video_status
@@ -14565,8 +14741,8 @@ impl LocalViewApp {
         } else {
             None
         };
-        // The seek track is inset by fixed time labels and gaps (matches the
-        // drag/hover math in `seek_track_bounds`).
+        // The seek strip spans the full window width (matches the mouse math
+        // in `seek_track_bounds`).
         let window_w = f32::from(window.viewport_size().width);
         let (_, seek_track_w) = seek_track_bounds(window_w);
         let can_seek = is_video && has_video_session && video_duration_ms > 0;
@@ -14580,107 +14756,123 @@ impl LocalViewApp {
             0.0
         };
 
-        // ---- Seek bar (video only) ----
-        let seek_bar: Option<AnyElement> = if is_video {
-            let mut hit = div()
+        // ---- MPC-HC-style full-width seek / timeline strip (video only) ----
+        let seek_strip: Option<AnyElement> = if is_video {
+            let mut strip = div()
                 .id("seek-bar-track")
                 .w_full()
-                .h(px(SEEK_BAR_H))
+                .h(px(PLAYER_SEEK_H))
+                .flex_shrink_0()
                 .relative()
-                .flex()
-                .items_center()
-                .when(can_seek, |el| el.cursor_pointer());
+                .bg(paint(0x1d1d1d))
+                .border_t_1()
+                .border_b_1()
+                .border_color(rgba(0x000000ff))
+                .when(can_seek, |el| el.cursor_pointer())
+                .when(!can_seek, |el| el.opacity(0.55));
 
-            let mut visual = div()
-                .w_full()
+            // Track line, buffered range and played progress.
+            let mut track = div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px((PLAYER_SEEK_H - 6.0) / 2.0))
                 .h(px(6.0))
-                .rounded_full()
-                .bg(rgba(0xffffff2e))
-                .relative();
+                .bg(paint(0x3a3a3a));
             if let Some(bp) = buffered_pct {
-                visual = visual.child(
+                track = track.child(
                     div()
                         .absolute()
                         .top_0()
                         .left_0()
                         .h_full()
                         .w(relative(bp.max(fill_pct)))
-                        .rounded_full()
-                        .bg(rgba(0xffffff3d)),
+                        .bg(rgba(0xffffff33)),
                 );
             }
-            visual = visual.child(
+            track = track.child(
                 div()
                     .absolute()
                     .top_0()
                     .left_0()
                     .h_full()
                     .w(relative(fill_pct))
-                    .rounded_full()
                     .bg(paint(pal().accent)),
             );
-            hit = hit.child(visual);
+            strip = strip.child(track);
+
+            // Tick marks every 10% (MPC-HC seek bar ruler).
+            for i in 1..10 {
+                let x = seek_track_w * (i as f32 / 10.0);
+                strip = strip.child(
+                    div()
+                        .absolute()
+                        .top(px((PLAYER_SEEK_H - 12.0) / 2.0))
+                        .left(px((x - 0.5).clamp(0.0, (seek_track_w - 1.0).max(0.0))))
+                        .w(px(1.0))
+                        .h(px(12.0))
+                        .bg(rgba(0xffffff26)),
+                );
+            }
 
             // Hover target marker: shows exactly where a click would jump.
             if let Some(hover_ms) = seek_hover_ms.filter(|_| can_seek && !seek_dragging_now) {
                 let frac = (hover_ms as f32 / video_duration_ms.max(1) as f32).clamp(0.0, 1.0);
                 let x = frac * seek_track_w;
-                hit = hit.child(
+                strip = strip.child(
                     div()
                         .absolute()
-                        .top(px(6.0))
-                        .left(px((x - 1.0).clamp(0.0, (seek_track_w - 2.0).max(0.0))))
-                        .w(px(2.0))
-                        .h(px(SEEK_BAR_H - 12.0))
-                        .rounded_full()
-                        .bg(rgba(0xffffffb8)),
+                        .top_0()
+                        .left(px((x - 0.5).clamp(0.0, (seek_track_w - 1.0).max(0.0))))
+                        .w(px(1.0))
+                        .h_full()
+                        .bg(rgba(0xffffff8c)),
                 );
             }
 
-            // Scrubber thumb.
-            let thumb_size = if seek_dragging_now {
-                16.0
-            } else if seek_hover_ms.is_some() {
-                14.0
+            // Position marker (vertical bar, MPC-HC style).
+            let thumb_w = if seek_dragging_now || seek_hover_ms.is_some() {
+                4.0
             } else {
-                12.0
+                3.0
             };
-            let thumb_x = (fill_pct * seek_track_w - thumb_size / 2.0)
-                .clamp(0.0, (seek_track_w - thumb_size).max(0.0));
-            hit = hit.child(
+            let thumb_h = if seek_dragging_now { 20.0 } else { 18.0 };
+            let thumb_x = (fill_pct * seek_track_w - thumb_w / 2.0)
+                .clamp(0.0, (seek_track_w - thumb_w).max(0.0));
+            strip = strip.child(
                 div()
                     .absolute()
-                    .top(px((SEEK_BAR_H - thumb_size) / 2.0))
+                    .top(px((PLAYER_SEEK_H - thumb_h) / 2.0))
                     .left(px(thumb_x))
-                    .w(px(thumb_size))
-                    .h(px(thumb_size))
-                    .rounded_full()
+                    .w(px(thumb_w))
+                    .h(px(thumb_h))
+                    .rounded_sm()
                     .bg(paint(0xffffff))
-                    .border_2()
+                    .border_1()
                     .border_color(paint(pal().accent))
                     .shadow_sm(),
             );
 
-            // Target time bubble shown while hovering or dragging.
+            // Hover / drag time preview bubble.
             if let Some(ms) = preview_ms.filter(|_| can_seek && video_duration_ms > 0) {
                 let frac = (ms as f32 / video_duration_ms as f32).clamp(0.0, 1.0);
-                let bubble_w = 66.0;
+                let bubble_w = 68.0;
                 let bubble_x = (frac * seek_track_w - bubble_w / 2.0)
                     .clamp(0.0, (seek_track_w - bubble_w).max(0.0));
-                hit = hit.child(
+                strip = strip.child(
                     div()
                         .absolute()
-                        .top(px(-30.0))
+                        .top(px(-32.0))
                         .left(px(bubble_x))
                         .w(px(bubble_w))
                         .h(px(24.0))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded_md()
-                        .bg(paint(0x1b1b22))
+                        .rounded_sm()
+                        .bg(paint(0x151515))
                         .border_1()
-                        .border_color(rgba(0xffffff3d))
+                        .border_color(rgba(0xffffff47))
                         .shadow_md()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
@@ -14690,82 +14882,25 @@ impl LocalViewApp {
             }
 
             if can_seek {
-                hit = hit
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, ev: &gpui::MouseDownEvent, window, cx| {
-                            if let Some(v) = app.viewer.as_mut() {
-                                v.seek_dragging = true;
-                                v.seek_drag_sent_ms = None;
-                                v.seek_hover_ms = None;
-                            }
-                            app.seek_bar_to_window_x(
-                                f32::from(ev.position.x),
-                                f32::from(window.viewport_size().width),
-                                cx,
-                                true,
-                            );
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|app, ev: &gpui::MouseMoveEvent, window, cx| {
-                        let Some(v) = app.viewer.as_mut() else {
-                            return;
-                        };
-                        if v.seek_dragging || v.video_duration_ms == 0 {
-                            return;
+                strip = strip.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, ev: &gpui::MouseDownEvent, window, cx| {
+                        if let Some(v) = app.viewer.as_mut() {
+                            v.seek_dragging = true;
+                            v.seek_drag_sent_ms = None;
+                            v.seek_hover_ms = None;
                         }
-                        let (target, _) = Self::seek_target_at(
-                            v,
+                        app.seek_bar_to_window_x(
                             f32::from(ev.position.x),
                             f32::from(window.viewport_size().width),
+                            cx,
+                            true,
                         );
-                        if v.seek_hover_ms != Some(target) {
-                            v.seek_hover_ms = Some(target);
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_exit(cx.listener(|app, _, _, cx| {
-                        if let Some(v) = app.viewer.as_mut()
-                            && v.seek_hover_ms.take().is_some()
-                        {
-                            cx.notify();
-                        }
-                    }));
+                    }),
+                );
             }
 
-            let current_label = format_duration(preview_ms.unwrap_or(video_pos_ms));
-            Some(
-                div()
-                    .id("seek-bar-row")
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .w(px(SEEK_TIME_W))
-                            .flex_shrink_0()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(paint(0xe9eef8))
-                            .child(current_label),
-                    )
-                    .child(hit)
-                    .child(
-                        div()
-                            .w(px(SEEK_TIME_W))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
-                            .text_xs()
-                            .text_color(paint(0x9a9aa8))
-                            .child(if video_duration_ms > 0 {
-                                format_duration(video_duration_ms)
-                            } else {
-                                "--:--".to_string()
-                            }),
-                    )
-                    .into_any_element(),
-            )
+            Some(strip.into_any_element())
         } else {
             None
         };
@@ -14972,7 +15107,7 @@ impl LocalViewApp {
                             cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
                                 if ev.click_count >= 2 {
                                     app.toggle_fullscreen(window, cx);
-                                } else if !app.viewer.as_ref().is_some_and(|v| v.video_ended) {
+                                } else {
                                     app.toggle_play_pause(cx);
                                 }
                             }),
@@ -15052,290 +15187,359 @@ impl LocalViewApp {
             });
 
         let has_quality_btn = quality_btn.is_some();
+        let btn_enabled = has_video_session || video_ended;
+
+        // ---- MPC-HC-style transport row ----
+        let mut transport = div()
+            .h(px(PLAYER_TRANSPORT_H))
+            .w_full()
+            .flex_shrink_0()
+            .px(px(PLAYER_ROW_PAD))
+            .flex()
+            .items_center()
+            .bg(paint(0x262626))
+            .border_b_1()
+            .border_color(rgba(0x000000ff));
+
+        // Left cluster: play/pause, stop, previous, rewind, fast-forward, next.
+        let mut left_cluster = div().flex().items_center().gap(px(2.0));
+        if is_video {
+            let play_icon = if playing && !video_ended {
+                ICON_PAUSE
+            } else {
+                ICON_PLAY
+            };
+            left_cluster = left_cluster
+                .child(player_icon_button(
+                    "video-toggle-play",
+                    play_icon,
+                    btn_enabled,
+                    playing && !video_ended,
+                    cx,
+                    |app, _, _, cx| app.toggle_play_pause(cx),
+                ))
+                .child(player_icon_button(
+                    "video-stop",
+                    ICON_STOP,
+                    btn_enabled,
+                    false,
+                    cx,
+                    |app, _, _, cx| app.stop_playback(cx),
+                ));
+        }
+        left_cluster = left_cluster
+            .child(player_icon_button(
+                "viewer-prev",
+                ICON_PREV,
+                true,
+                false,
+                cx,
+                |app, _, _, cx| app.navigate_viewer(-1, cx),
+            ))
+            .when(is_video, |el| {
+                el.child(player_icon_button(
+                    "video-back-10",
+                    ICON_REW,
+                    btn_enabled,
+                    false,
+                    cx,
+                    |app, _, _, cx| app.seek_video_by(-10_000, cx),
+                ))
+                .child(player_icon_button(
+                    "video-fwd-10",
+                    ICON_FF,
+                    btn_enabled,
+                    false,
+                    cx,
+                    |app, _, _, cx| app.seek_video_by(10_000, cx),
+                ))
+            })
+            .child(player_icon_button(
+                "viewer-next",
+                ICON_NEXT,
+                true,
+                false,
+                cx,
+                |app, _, _, cx| app.navigate_viewer(1, cx),
+            ));
+        transport = transport.child(left_cluster).child(div().flex_1());
+
+        // Right cluster: quality, subtitles, volume icon + slider + percent
+        // box, fullscreen and explicit VLC hand-off.
+        let mut right_cluster = div().flex().items_center().gap(px(PLAYER_GAP));
+        if is_video {
+            right_cluster = right_cluster
+                .child(
+                    div()
+                        .w(px(PLAYER_QUALITY_W))
+                        .h(px(PLAYER_BTN_H))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when_some(quality_btn, |slot, qb| slot.child(qb))
+                        .when(!has_quality_btn, |slot| {
+                            slot.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(paint(0x8f8f9c))
+                                    .child("Original"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id("viewer-subtitles")
+                        .w(px(PLAYER_CC_W))
+                        .h(px(PLAYER_BTN_H))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .when(subtitle_on, |s| s.bg(paint(pal().accent)))
+                        .hover(|s| s.bg(rgba(0xffffff1f)))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(paint(if subtitle_on {
+                            0xffffff
+                        } else if has_subtitle_cues {
+                            0xdddddd
+                        } else {
+                            0x9a9a9a
+                        }))
+                        .cursor_pointer()
+                        .child(if has_subtitle_cues { "CC" } else { "CC+" })
+                        .on_click(cx.listener(|app, _, _, cx| app.toggle_subtitles(cx))),
+                )
+                .child(player_icon_button(
+                    "video-vol-toggle",
+                    if video_volume > 0.0 {
+                        ICON_VOLUME
+                    } else {
+                        ICON_MUTE
+                    },
+                    true,
+                    false,
+                    cx,
+                    |app, _, _, cx| app.toggle_mute(cx),
+                ))
+                .child(
+                    div()
+                        .id("video-volume-slider")
+                        .w(px(PLAYER_SLIDER_W))
+                        .h(px(PLAYER_BTN_H))
+                        .flex_shrink_0()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(paint(0x4a4a4a))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(video_volume.clamp(0.0, 1.0)))
+                                        .rounded_full()
+                                        .bg(paint(pal().accent)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px((PLAYER_BTN_H - 10.0) / 2.0))
+                                .left(px((video_volume.clamp(0.0, 1.0) * PLAYER_SLIDER_W - 5.0)
+                                    .clamp(0.0, PLAYER_SLIDER_W - 10.0)))
+                                .w(px(10.0))
+                                .h(px(10.0))
+                                .rounded_full()
+                                .bg(paint(0xffffff)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
+                                if let Some(v) = app.viewer.as_mut() {
+                                    v.volume_dragging = true;
+                                }
+                                app.volume_from_window_x(
+                                    f32::from(ev.position.x),
+                                    f32::from(window.viewport_size().width),
+                                    cx,
+                                );
+                            }),
+                        ),
+                )
+                .child(
+                    // MPC-HC-style sunken percent box.
+                    div()
+                        .w(px(PLAYER_PCT_W))
+                        .h(px(22.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .bg(paint(0x1a1a1a))
+                        .border_1()
+                        .border_color(rgba(0xffffff33))
+                        .text_xs()
+                        .text_color(paint(0xe6e6e6))
+                        .child(format!("{}%", (video_volume * 100.0).round())),
+                );
+        }
+        right_cluster = right_cluster
+            .child(player_icon_button(
+                "viewer-fullscreen",
+                if self.viewer_fullscreen {
+                    ICON_WINDOWED
+                } else {
+                    ICON_FULLSCREEN
+                },
+                true,
+                self.viewer_fullscreen,
+                cx,
+                |app, _, window, cx| app.toggle_fullscreen(window, cx),
+            ))
+            .when(is_video, |el| {
+                el.child(
+                    div()
+                        .id("viewer-open-vlc")
+                        .w(px(PLAYER_VLC_W))
+                        .h(px(PLAYER_BTN_H))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .hover(|s| s.bg(rgba(0xffffff1f)))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(paint(if has_vlc { 0xdddddd } else { 0x808080 }))
+                        .cursor_pointer()
+                        .child("VLC")
+                        .on_click(cx.listener(|app, _, _, cx| app.open_current_in_vlc(cx))),
+                )
+            });
+        transport = transport.child(right_cluster);
+
+        // ---- MPC-HC-style status bar (video only) ----
+        let status_bar: Option<AnyElement> = if is_video {
+            let (status_text, status_dot) = if video_loading.is_some() {
+                ("Loading...", pal().accent)
+            } else if video_failure.is_some() {
+                ("Error", pal().danger)
+            } else if video_ended {
+                ("Finished", 0x8a8a8a)
+            } else if video_stopped {
+                ("Stopped", 0x8a8a8a)
+            } else if playing {
+                ("Playing", 0x7bd88f)
+            } else if has_video_session {
+                ("Paused", 0xe5c07b)
+            } else {
+                ("Starting...", 0xb8b8c4)
+            };
+            let mut info: Vec<String> = Vec::new();
+            info.push(video_container_label(&file_name));
+            if source_w > 0 && source_h > 0 {
+                info.push(format!("{source_w}x{source_h}"));
+            }
+            if wall_item.as_cloud().is_some_and(|g| g.is_video) {
+                if quality_original {
+                    info.push("Original".to_string());
+                } else if original_downloading {
+                    info.push(match dl_pct {
+                        Some(p) => format!("Original {p}%"),
+                        None => "Original".to_string(),
+                    });
+                } else if let Some(h) = actual_height {
+                    info.push(format!("{h}p"));
+                } else if let Some(h) = pref_height {
+                    info.push(format!("{h}p"));
+                } else {
+                    info.push("Auto".to_string());
+                }
+            }
+            let info_label = info.join("  |  ");
+            let duration_label = if video_duration_ms > 0 {
+                format_duration(video_duration_ms)
+            } else {
+                "--:--".to_string()
+            };
+            Some(
+                div()
+                    .h(px(PLAYER_STATUS_H))
+                    .w_full()
+                    .flex_shrink_0()
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .bg(paint(0x1e1e1e))
+                    .border_t_1()
+                    .border_color(rgba(0x000000ff))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(paint(status_dot)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(paint(0xe6e6e6))
+                                    .whitespace_nowrap()
+                                    .child(status_text),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(paint(0x9a9a9a))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .child(info_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(paint(0xd8d8d8))
+                            .whitespace_nowrap()
+                            .child(format!(
+                                "{} / {}",
+                                format_duration(display_pos_ms),
+                                duration_label
+                            )),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
         let bottom_panel = div()
             .flex_shrink_0()
             .w_full()
-            .px_4()
-            .pt_3()
-            .pb_3()
-            .bg(paint(0x101014))
-            .border_t_1()
-            .border_color(rgba(0xffffff14))
+            .bg(paint(0x262626))
             .flex()
             .flex_col()
-            .gap_2()
-            .when_some(seek_bar, |el, bar| el.child(bar))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("viewer-prev")
-                            .w(px(48.0))
-                            .h(px(32.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .hover(|s| s.bg(rgba(0xffffff1a)))
-                            .text_sm()
-                            .text_color(paint(0xffffff))
-                            .cursor_pointer()
-                            .child("Prev")
-                            .on_click(cx.listener(|app, _, _, cx| app.navigate_viewer(-1, cx))),
-                    )
-                    .when(video_active, |el| {
-                        el.child(
-                            div()
-                                .id("video-toggle-play")
-                                .w(px(80.0))
-                                .h(px(32.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .bg(paint(pal().accent))
-                                .hover(|s| s.bg(paint(pal().accent_hover)))
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(paint(0xffffff))
-                                .cursor_pointer()
-                                .child(if playing {
-                                    "Pause"
-                                } else if video_ended {
-                                    "Replay"
-                                } else {
-                                    "Play"
-                                })
-                                .on_click(cx.listener(|app, _, _, cx| app.toggle_play_pause(cx))),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("viewer-next")
-                            .w(px(48.0))
-                            .h(px(32.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .hover(|s| s.bg(rgba(0xffffff1a)))
-                            .text_sm()
-                            .text_color(paint(0xffffff))
-                            .cursor_pointer()
-                            .child("Next")
-                            .on_click(cx.listener(|app, _, _, cx| app.navigate_viewer(1, cx))),
-                    )
-                    .when(video_active, |el| {
-                        el.child(
-                            div()
-                                .w(px(1.0))
-                                .h(px(20.0))
-                                .mx_1()
-                                .flex_shrink_0()
-                                .bg(rgba(0xffffff20)),
-                        )
-                        .child(
-                            div()
-                                .id("video-back-10")
-                                .w(px(48.0))
-                                .h(px(32.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_md()
-                                .hover(|s| s.bg(rgba(0xffffff1a)))
-                                .text_xs()
-                                .text_color(paint(0xffffff))
-                                .cursor_pointer()
-                                .child("-10s")
-                                .on_click(
-                                    cx.listener(|app, _, _, cx| app.seek_video_by(-10_000, cx)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("video-fwd-10")
-                                .w(px(48.0))
-                                .h(px(32.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_md()
-                                .hover(|s| s.bg(rgba(0xffffff1a)))
-                                .text_xs()
-                                .text_color(paint(0xffffff))
-                                .cursor_pointer()
-                                .child("+10s")
-                                .on_click(
-                                    cx.listener(|app, _, _, cx| app.seek_video_by(10_000, cx)),
-                                ),
-                        )
-                    })
-                    .child(div().flex_1())
-                    .when(is_video, |el| {
-                        el.child(
-                            div()
-                                .w(px(PLAYER_QUALITY_W))
-                                .h(px(32.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when_some(quality_btn, |slot, qb| slot.child(qb))
-                                .when(!has_quality_btn, |slot| {
-                                    slot.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(paint(0x8f8f9c))
-                                            .child("Original"),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id("viewer-subtitles")
-                                .w(px(PLAYER_CC_W))
-                                .h(px(32.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_md()
-                                .when(subtitle_on, |s| s.bg(paint(pal().accent_dim)))
-                                .hover(|s| s.bg(rgba(0xffffff1a)))
-                                .text_xs()
-                                .text_color(paint(if subtitle_on {
-                                    pal().accent_text
-                                } else if has_subtitle_cues {
-                                    0xd4d4dc
-                                } else {
-                                    0xffffff
-                                }))
-                                .cursor_pointer()
-                                .child(if subtitle_on {
-                                    "CC on"
-                                } else if has_subtitle_cues {
-                                    "CC off"
-                                } else {
-                                    "CC +"
-                                })
-                                .on_click(cx.listener(|app, _, _, cx| app.toggle_subtitles(cx))),
-                        )
-                        .child(
-                            div()
-                                .id("video-vol-toggle")
-                                .w(px(PLAYER_MUTE_W))
-                                .h(px(32.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_md()
-                                .hover(|s| s.bg(rgba(0xffffff1a)))
-                                .text_xs()
-                                .text_color(paint(0xffffff))
-                                .cursor_pointer()
-                                .child(if video_volume > 0.0 { "Mute" } else { "Unmute" })
-                                .on_click(cx.listener(|app, _, _, cx| app.toggle_mute(cx))),
-                        )
-                        .child(
-                            div()
-                                .id("video-volume-slider")
-                                .w(px(PLAYER_SLIDER_W))
-                                .h(px(32.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .relative()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .h(px(4.0))
-                                        .rounded_full()
-                                        .bg(rgba(0xffffff33))
-                                        .child(
-                                            div()
-                                                .h_full()
-                                                .w(relative(video_volume.clamp(0.0, 1.0)))
-                                                .rounded_full()
-                                                .bg(paint(pal().accent)),
-                                        ),
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|app, ev: &gpui::MouseDownEvent, window, cx| {
-                                        if let Some(v) = app.viewer.as_mut() {
-                                            v.volume_dragging = true;
-                                        }
-                                        app.volume_from_window_x(
-                                            f32::from(ev.position.x),
-                                            f32::from(window.viewport_size().width),
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w(px(PLAYER_PCT_W))
-                                .flex_shrink_0()
-                                .flex()
-                                .justify_center()
-                                .text_xs()
-                                .text_color(paint(0xb8b8c4))
-                                .child(format!("{}%", (video_volume * 100.0).round())),
-                        )
-                        .child(
-                            div()
-                                .id("viewer-fullscreen")
-                                .w(px(PLAYER_FS_W))
-                                .h(px(32.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_md()
-                                .hover(|s| s.bg(rgba(0xffffff1a)))
-                                .text_xs()
-                                .text_color(paint(0xffffff))
-                                .cursor_pointer()
-                                .child(if self.viewer_fullscreen {
-                                    "Windowed"
-                                } else {
-                                    "Fullscreen"
-                                })
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    app.toggle_fullscreen(window, cx)
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("viewer-open-vlc")
-                                .w(px(PLAYER_VLC_W))
-                                .h(px(32.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_md()
-                                .hover(|s| s.bg(rgba(0xffffff1a)))
-                                .text_xs()
-                                .text_color(paint(if has_vlc { 0xffffff } else { 0xa3a3ad }))
-                                .cursor_pointer()
-                                .child("VLC")
-                                .on_click(cx.listener(|app, _, _, cx| app.open_current_in_vlc(cx))),
-                        )
-                    }),
-            );
+            .when_some(seek_strip, |el, strip| el.child(strip))
+            .child(transport)
+            .when_some(status_bar, |el, bar| el.child(bar));
 
         Some(
             div()
@@ -15349,7 +15553,9 @@ impl LocalViewApp {
                 .flex_col()
                 .on_mouse_move(
                     cx.listener(move |app, ev: &gpui::MouseMoveEvent, window, cx| {
-                        let window_w = f32::from(window.viewport_size().width);
+                        let viewport = window.viewport_size();
+                        let window_w = f32::from(viewport.width);
+                        let window_h = f32::from(viewport.height);
                         let Some(v) = app.viewer.as_ref() else { return };
                         if v.volume_dragging {
                             if ev.pressed_button != Some(MouseButton::Left) {
@@ -15362,6 +15568,29 @@ impl LocalViewApp {
                             return;
                         }
                         if !v.seek_dragging {
+                            // Hover preview: track the pointer across the whole
+                            // viewer and only show the bubble while it is over
+                            // the seek strip. A per-strip `on_mouse_exit` never
+                            // fires when moving from the strip to the stage, so
+                            // the bubble would otherwise stick around.
+                            let mouse_x = f32::from(ev.position.x);
+                            let mouse_y = f32::from(ev.position.y);
+                            let strip_top =
+                                window_h - PLAYER_STATUS_H - PLAYER_TRANSPORT_H - PLAYER_SEEK_H;
+                            let over_strip = mouse_y >= strip_top - 1.0
+                                && mouse_y <= strip_top + PLAYER_SEEK_H + 1.0;
+                            let can_seek = is_video && v.video.is_some() && v.video_duration_ms > 0;
+                            let target = if over_strip && can_seek {
+                                Some(Self::seek_target_at(v, mouse_x, window_w).0)
+                            } else {
+                                None
+                            };
+                            if target != v.seek_hover_ms {
+                                if let Some(v) = app.viewer.as_mut() {
+                                    v.seek_hover_ms = target;
+                                }
+                                cx.notify();
+                            }
                             return;
                         }
                         // If the button was released outside the window we may
@@ -16066,14 +16295,37 @@ mod tests {
     }
 
     #[test]
-    fn seek_track_bounds_match_player_row_insets() {
+    fn seek_track_bounds_span_the_full_window() {
         let window_w = 1280.0;
         let (start, width) = seek_track_bounds(window_w);
-        assert!((start - (VIEWER_PAD + SEEK_TIME_W + SEEK_ROW_GAP)).abs() < 0.01);
-        let end = start + width + SEEK_ROW_GAP + SEEK_TIME_W + VIEWER_PAD;
-        assert!((end - window_w).abs() < 0.01);
+        assert!((start - 0.0).abs() < 0.01);
+        assert!((start + width - window_w).abs() < 0.01);
         // Extremely narrow windows still yield a usable track instead of NaN.
-        let (_, narrow) = seek_track_bounds(10.0);
+        let (_, narrow) = seek_track_bounds(0.0);
         assert!((narrow - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn volume_slider_bounds_match_mhc_row_layout() {
+        let window_w = 1280.0;
+        let (start, width) = player_volume_slider_bounds(window_w);
+        assert!((width - PLAYER_SLIDER_W).abs() < 0.01);
+        // Digits box + fullscreen + VLC sit to the right of the slider.
+        let right_of_slider =
+            PLAYER_PCT_W + PLAYER_FS_W + PLAYER_VLC_W + 3.0 * PLAYER_GAP + PLAYER_ROW_PAD;
+        assert!((window_w - (start + width) - right_of_slider).abs() < 0.01);
+        // Very narrow windows keep a positive width clamp in mouse math.
+        let (_, _) = player_volume_slider_bounds(10.0);
+    }
+
+    #[test]
+    fn container_labels_for_status_bar() {
+        assert_eq!(video_container_label("clip.mp4"), "MP4");
+        assert_eq!(video_container_label("CLIP.M4V"), "MP4");
+        assert_eq!(video_container_label("movie.mkv"), "MKV");
+        assert_eq!(video_container_label("clip.webm"), "WebM");
+        assert_eq!(video_container_label("transport.ts"), "MPEG-TS");
+        assert_eq!(video_container_label("video"), "Video");
+        assert_eq!(video_container_label("clip.xyz"), "XYZ");
     }
 }
