@@ -34,14 +34,14 @@ A lightweight, Windows-first desktop client for browsing local media folders and
 
 ### Viewer
 - Native image viewer with zoom and pan, with ICC color management (embedded Display P3 / wide-gamut profiles are converted to sRGB) and SIMD-accelerated high-quality thumbnails.
-- Classic persistent desktop video player layout: title strip, full video stage, seek bar and control panel with Prev/Play-Pause/Next, ±10s, time, quality, subtitles, mute + volume slider, fullscreen, and an explicit VLC button.
+- MPC-HC-style persistent desktop video player layout: a black video stage, a full-width dark seek strip with tick marks, position marker and hover/drag time preview, a compact icon transport row (Play/Pause, Stop, Previous, Rewind, Fast-forward, Next, quality, subtitles, mute + volume slider + percent, fullscreen, explicit VLC button), and a bottom status bar showing playback state, container, resolution, quality and `position / duration`.
 - Video playback:
   - Windows built-in Media Foundation backend with GPU video processing, hardware decoding when available, correct colour conversion (BT.601 / BT.709 / BT.2020, limited and full range), and HDR tone mapping.
   - Optional FFmpeg backend (CUDA/NVDEC decode + Lanczos GPU scaling when available, with an automatic software FFmpeg fallback for machines without CUDA/NVDEC) when FFmpeg is installed or downloaded from Settings; never bundled.
   - WASAPI audio output with audio-clock-driven A/V sync.
-  - Seek bar with a draggable scrubber thumb, buffered-range indicator, hover/drag time preview bubble, click and drag seeking, keyboard shortcuts, volume/mute, and fullscreen. Playback controls stay visible while loading or buffering, and the last video frame stays on screen when switching quality.
+  - Full-width seek strip with a draggable position marker, buffered-range indicator, hover/drag time bubble, click and drag seeking (also while paused), and keyboard shortcuts: `Space` play/pause, `S` stop, `Left`/`Right` ±10s (`Shift` ±3s, `Ctrl` ±60s), `Home`/`End`, `Up`/`Down` volume, `M` mute, `F` fullscreen, `I` info, `C`/`B` subtitles, `Esc` back. Playback controls stay visible while loading or buffering, and the last video frame stays on screen when switching quality.
+  - MPC-HC-style Stop pauses and returns to the first frame; playback pauses on the final frame at end of playback with no automatic looping, and Play (or clicking the stage) replays from the beginning on the same session.
   - External subtitles (SRT / VTT) and sidecar subtitle auto-loading.
-  - Pauses on the final frame at end of playback; no automatic looping.
 - Google Photos video streaming:
   - On-demand DASH streaming through a local loopback proxy, with deterministic automatic or manual resolution selection.
   - **Original** quality option: streams the full-resolution original progressively from the growing download (including WebM/MKV originals via FFmpeg), instead of waiting for the whole file to download or showing a 1080p preview.

@@ -1176,17 +1176,52 @@ fn pump_ffmpeg_audio(
     Ok(())
 }
 
-/// Try to play the media through FFmpeg's CUDA/NVDEC decoder, GPU scaler and
-/// FFmpeg audio pipeline. Returns `Ok(false)` when the media should use the
-/// built-in Media Foundation path instead (wide-gamut/HDR content). Errors
-/// before the first frame also signal fallback to the caller.
+/// Convert, publish and announce one decoded NV12 frame. Returns `Ok(false)`
+/// when the frame dimensions no longer match the output surface (so the
+/// caller can drop it). Used for paused-seek / seek-then-pause previews.
+#[allow(clippy::too_many_arguments)]
+fn ffmpeg_present_frame(
+    info: &FrameInfo,
+    data: &[u8],
+    out_w: u32,
+    out_h: u32,
+    frame_buf: &mut [u8],
+    seq: &mut u64,
+    last_pos_ms: &mut u64,
+    play_clock: &mut Instant,
+    shm: &mut ShmFrameWriter,
+    emit: &dyn Fn(&VideoEvent),
+) -> Result<bool> {
+    if info.width != out_w || info.height != out_h {
+        return Ok(false);
+    }
+    convert_nv12_flat_to_bgra(data, out_w, out_h, info.color, frame_buf)?;
+    *seq += 1;
+    let pos = info.pts_ms;
+    *last_pos_ms = pos;
+    *play_clock = Instant::now() - Duration::from_millis(pos);
+    shm.write_frame(out_w, out_h, *seq, frame_buf)?;
+    emit(&VideoEvent::Frame {
+        width: out_w,
+        height: out_h,
+        position_ms: pos,
+        seq: *seq,
+    });
+    Ok(true)
+}
+
+/// Try to play the media through FFmpeg's CUDA/NVDEC decoder (or software
+/// decode when `use_cuda` is false), GPU scaler and FFmpeg audio pipeline.
+/// Returns `Ok(false)` when the media should use the built-in Media
+/// Foundation path instead (wide-gamut/HDR content). Errors before the first
+/// frame also signal fallback to the caller.
 fn run_ffmpeg_player(
     path: &str,
     ffmpeg_path: &str,
     max_w: u32,
     max_h: u32,
     start_ms: u64,
-    emit: fn(&VideoEvent),
+    emit: &dyn Fn(&VideoEvent),
     use_cuda: bool,
 ) -> Result<bool> {
     let probe = if path.starts_with("http://") || path.starts_with("https://") {
@@ -1291,13 +1326,47 @@ fn run_ffmpeg_player(
     let dump_path = std::env::var_os("LV_MF_DUMP_FRAME").map(std::path::PathBuf::from);
     let mut dumped_frame = false;
     let mut pending: Option<(FrameInfo, Vec<u8>)> = Some((first_info, first_data));
+    // Set whenever a seek restarted the decoder. While paused, the main loop
+    // pulls one preview frame (non-blocking, with a deadline) so the picture
+    // updates right away; a Pause right after Seek still shows the new frame.
+    let mut paused_preview_deadline: Option<Instant> = None;
+    // True after the decoder reached EOF. The process stays alive so Play
+    // restarts from the beginning and Seek can show a frame again (Replay /
+    // Stop), matching a desktop player instead of exiting at the end.
+    let mut at_end = false;
 
     loop {
         let mut quit = false;
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 VideoCommand::Play => {
-                    if !playing {
+                    if at_end {
+                        if let Err(e) = video.start(0) {
+                            emit(&VideoEvent::Error {
+                                message: format!("could not restart video: {e}"),
+                            });
+                            return Ok(true);
+                        }
+                        let _ = audio.start(0);
+                        pending = None;
+                        paused_preview_deadline = None;
+                        last_pos_ms = 0;
+                        audio_written_frames = 0;
+                        audio_base_ms = 0;
+                        audio_eof = false;
+                        clock_anchored = false;
+                        if let Some(ref mut w) = wasapi {
+                            w.reset();
+                            audio_started = false;
+                        }
+                        play_clock = Instant::now();
+                        playing = true;
+                        at_end = false;
+                        emit(&VideoEvent::State {
+                            playing: true,
+                            position_ms: 0,
+                        });
+                    } else if !playing {
                         playing = true;
                         let now = Instant::now();
                         play_clock = now - Duration::from_millis(last_pos_ms);
@@ -1333,6 +1402,10 @@ fn run_ffmpeg_player(
                     }
                     let _ = audio.start(position_ms);
                     pending = None;
+                    at_end = false;
+                    // Generous deadline: a 4K network stream or a cold CUDA
+                    // context can take a moment to produce the preview frame.
+                    paused_preview_deadline = Some(Instant::now() + Duration::from_secs(15));
                     last_pos_ms = position_ms;
                     audio_written_frames = 0;
                     audio_base_ms = position_ms;
@@ -1345,56 +1418,6 @@ fn run_ffmpeg_player(
                     let now = Instant::now();
                     play_clock = now - Duration::from_millis(position_ms);
                     emit(&VideoEvent::Seeked { position_ms });
-                    // While paused the main loop does not pull frames, so show
-                    // a preview frame at the new position right away.
-                    if !playing {
-                        match video.recv_timeout(Duration::from_secs(5)) {
-                            Ok(Some((info, data))) => {
-                                if info.width != out_w || info.height != out_h {
-                                    pending = Some((info, data));
-                                } else if let Err(e) = convert_nv12_flat_to_bgra(
-                                    &data,
-                                    out_w,
-                                    out_h,
-                                    info.color,
-                                    &mut frame_buf,
-                                ) {
-                                    emit(&VideoEvent::Error {
-                                        message: format!("frame conversion failed: {e}"),
-                                    });
-                                    return Ok(true);
-                                } else {
-                                    seq += 1;
-                                    let pos = info.pts_ms;
-                                    last_pos_ms = pos;
-                                    play_clock = Instant::now() - Duration::from_millis(pos);
-                                    shm.write_frame(out_w, out_h, seq, &frame_buf)?;
-                                    emit(&VideoEvent::Frame {
-                                        width: out_w,
-                                        height: out_h,
-                                        position_ms: pos,
-                                        seq,
-                                    });
-                                }
-                            }
-                            Ok(None) => {
-                                emit(&VideoEvent::Ended);
-                                return Ok(true);
-                            }
-                            Err(mpsc::RecvTimeoutError::Timeout) => {
-                                emit(&VideoEvent::Error {
-                                    message: "seeking video timed out".into(),
-                                });
-                                return Ok(true);
-                            }
-                            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                                emit(&VideoEvent::Error {
-                                    message: "video decoder stopped while seeking".into(),
-                                });
-                                return Ok(true);
-                            }
-                        }
-                    }
                 }
                 VideoCommand::Volume { level } => {
                     if let Some(ref w) = wasapi {
@@ -1410,6 +1433,56 @@ fn run_ffmpeg_player(
             break;
         }
         if !playing {
+            if let Some(deadline) = paused_preview_deadline {
+                // Pull one preview frame without blocking the command loop so
+                // rapid seeks / pause / play / quit stay responsive.
+                let mut reached_end = false;
+                let frame = if let Some(f) = pending.take() {
+                    Some(f)
+                } else {
+                    match video.try_recv() {
+                        FfmpegPoll::Frame { info, data } => Some((info, data)),
+                        FfmpegPoll::Eof => {
+                            reached_end = true;
+                            None
+                        }
+                        FfmpegPoll::Empty => None,
+                    }
+                };
+                if let Some((info, data)) = frame {
+                    match ffmpeg_present_frame(
+                        &info,
+                        &data,
+                        out_w,
+                        out_h,
+                        &mut frame_buf,
+                        &mut seq,
+                        &mut last_pos_ms,
+                        &mut play_clock,
+                        &mut shm,
+                        emit,
+                    ) {
+                        Ok(true) => paused_preview_deadline = None,
+                        Ok(false) => {}
+                        Err(e) => {
+                            emit(&VideoEvent::Error {
+                                message: format!("frame conversion failed: {e}"),
+                            });
+                            return Ok(true);
+                        }
+                    }
+                } else if reached_end {
+                    emit(&VideoEvent::Ended);
+                    playing = false;
+                    at_end = true;
+                    paused_preview_deadline = None;
+                } else if Instant::now() >= deadline {
+                    emit(&VideoEvent::Error {
+                        message: "seeking video timed out".into(),
+                    });
+                    return Ok(true);
+                }
+            }
             thread::sleep(Duration::from_millis(15));
             continue;
         }
@@ -1444,7 +1517,10 @@ fn run_ffmpeg_player(
                         }
                     }
                     emit(&VideoEvent::Ended);
-                    break;
+                    playing = false;
+                    at_end = true;
+                    paused_preview_deadline = None;
+                    continue;
                 }
                 FfmpegPoll::Empty => {
                     thread::sleep(Duration::from_millis(2));
@@ -1492,6 +1568,7 @@ fn run_ffmpeg_player(
             position_ms: pos,
             seq,
         });
+        paused_preview_deadline = None;
 
         if !audio_started && !clock_anchored {
             if let Some(ref mut w) = wasapi {
@@ -1544,31 +1621,59 @@ pub fn run_player(
     emit: fn(&VideoEvent),
 ) -> Result<()> {
     let _mf = MfGuard::init()?;
+    let debug = std::env::var_os("LV_MF_DEBUG").is_some();
+    // Track whether anything was already sent to the UI. Fallback is only
+    // safe before the first event; afterwards a second backend would emit a
+    // duplicate Ready or hide a real playback error.
+    let emitted = std::cell::Cell::new(false);
+    let tracked = |event: &VideoEvent| {
+        emitted.set(true);
+        emit(event);
+    };
+    let ffmpeg_path = ffmpeg.as_deref();
 
-    if gpu && let Some(ffmpeg_path) = ffmpeg.as_deref() {
-        match run_ffmpeg_player(path, ffmpeg_path, max_w, max_h, start_ms, emit, true) {
+    if gpu && let Some(ffmpeg_path) = ffmpeg_path {
+        match run_ffmpeg_player(path, ffmpeg_path, max_w, max_h, start_ms, &tracked, true) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(cuda_err) => {
-                if std::env::var_os("LV_MF_DEBUG").is_some() {
-                    eprintln!("[ffmpeg] CUDA path failed, trying software FFmpeg: {cuda_err:#}");
+                if emitted.get() {
+                    return Err(cuda_err);
                 }
-                match run_ffmpeg_player(path, ffmpeg_path, max_w, max_h, start_ms, emit, false) {
-                    Ok(true) => return Ok(()),
-                    Ok(false) => {}
-                    Err(sw_err) => {
-                        if std::env::var_os("LV_MF_DEBUG").is_some() {
-                            eprintln!(
-                                "[ffmpeg] software path failed, falling back to Media Foundation: {sw_err:#}"
-                            );
-                        }
-                    }
+                if debug {
+                    eprintln!("[ffmpeg] CUDA path failed: {cuda_err:#}");
                 }
             }
         }
     }
 
-    run_media_foundation(path, max_w, max_h, start_ms, gpu, emit)
+    match run_media_foundation(path, max_w, max_h, start_ms, gpu, &tracked) {
+        Ok(()) => Ok(()),
+        Err(mf_err) => {
+            if emitted.get() {
+                return Err(mf_err);
+            }
+            if let Some(ffmpeg_path) = ffmpeg_path {
+                if debug {
+                    eprintln!("[mf] failed before playback, trying software FFmpeg: {mf_err:#}");
+                }
+                match run_ffmpeg_player(path, ffmpeg_path, max_w, max_h, start_ms, &tracked, false)
+                {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {}
+                    Err(sw_err) => {
+                        if emitted.get() {
+                            return Err(sw_err);
+                        }
+                        if debug {
+                            eprintln!("[ffmpeg] software path failed: {sw_err:#}");
+                        }
+                    }
+                }
+            }
+            Err(mf_err)
+        }
+    }
 }
 
 fn run_media_foundation(
@@ -1577,7 +1682,7 @@ fn run_media_foundation(
     max_h: u32,
     start_ms: u64,
     gpu: bool,
-    emit: fn(&VideoEvent),
+    emit: &dyn Fn(&VideoEvent),
 ) -> Result<()> {
     let attrs = unsafe {
         let mut a = None;
@@ -1894,6 +1999,9 @@ fn run_media_foundation(
     });
 
     let mut playing = true;
+    // True after the last frame was reached. The process stays alive so Play
+    // restarts from the beginning and Seek/Stop can display a frame again.
+    let mut at_end = false;
     let mut seq = 0u64;
     let mut last_pos_ms = 0u64;
     let mut next_tick = Instant::now();
@@ -1928,7 +2036,28 @@ fn run_media_foundation(
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 VideoCommand::Play => {
-                    if !playing {
+                    if at_end {
+                        // Replay after the end: seek back to the start and
+                        // resume with a fresh clock/audio pipeline.
+                        seek_reader(&reader, 0);
+                        at_end = false;
+                        playing = true;
+                        last_pos_ms = 0;
+                        min_pos_ms = 0;
+                        audio_write_pos_ms = None;
+                        audio_eof = false;
+                        if let Some(ref mut w) = wasapi {
+                            w.reset();
+                            audio_started = false;
+                        }
+                        let now = Instant::now();
+                        play_clock = now;
+                        next_tick = now;
+                        emit(&VideoEvent::State {
+                            playing: true,
+                            position_ms: 0,
+                        });
+                    } else if !playing {
                         playing = true;
                         let now = Instant::now();
                         play_clock = now - Duration::from_millis(last_pos_ms);
@@ -1958,6 +2087,7 @@ fn run_media_foundation(
                 }
                 VideoCommand::Seek { position_ms } => {
                     seek_reader(&reader, position_ms);
+                    at_end = false;
                     last_pos_ms = position_ms;
                     audio_write_pos_ms = None;
                     audio_eof = false;
@@ -1983,8 +2113,10 @@ fn run_media_foundation(
                         position_ms,
                     )? {
                         if eof {
+                            playing = false;
+                            at_end = true;
                             emit(&VideoEvent::Ended);
-                            return Ok(());
+                            continue;
                         }
                         seq += 1;
                         last_pos_ms = pos;
@@ -2076,8 +2208,9 @@ fn run_media_foundation(
                         thread::sleep(Duration::from_millis(10));
                     }
                 }
+                playing = false;
+                at_end = true;
                 emit(&VideoEvent::Ended);
-                break;
             }
             Some((pos, false)) => {
                 if audio_started {
